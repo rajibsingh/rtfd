@@ -100,6 +100,7 @@ private struct DocumentTabItemView: View {
             }
             .buttonStyle(.plain)
             .opacity(isActive || isHovering ? 1 : 0)
+            .accessibilityLabel("Close \(tab.title)")
             .help("Close Tab (⌘W)")
         }
         .padding(.horizontal, 10)

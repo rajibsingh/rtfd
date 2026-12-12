@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct RTFDApp: App {
     @State private var store = WorkspaceStore()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("rtfd", id: "main") {
@@ -17,6 +18,12 @@ struct RTFDApp: App {
         }
         .defaultSize(width: 1120, height: 740)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Acknowledgements…") {
+                    openWindow(id: "acknowledgements")
+                }
+            }
+
             CommandGroup(after: .newItem) {
                 Button("Add Project…") {
                     store.presentAddProjectPanel()
@@ -56,6 +63,12 @@ struct RTFDApp: App {
                 .keyboardShortcut("/", modifiers: [.command])
                 .disabled(!store.canToggleSourceView)
 
+                Button("Refresh Explorer") {
+                    store.refreshActiveProjectTree()
+                }
+                .keyboardShortcut("r", modifiers: [.command])
+                .disabled(store.activeProjectID == nil)
+
                 Divider()
 
                 Button("Previous Tab") {
@@ -71,5 +84,10 @@ struct RTFDApp: App {
                 .disabled((store.activeSession?.openTabs.count ?? 0) < 2)
             }
         }
+
+        Window("Acknowledgements", id: "acknowledgements") {
+            AcknowledgementsView()
+        }
+        .defaultSize(width: 580, height: 500)
     }
 }

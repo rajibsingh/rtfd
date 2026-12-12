@@ -517,6 +517,23 @@ final class WorkspaceStore {
         findTriggerNonce += 1
     }
 
+    func revealInFinder(projectID: UUID, relativePath: String? = nil) {
+        guard let rootURL = resolvedProjectURLs[projectID] else { return }
+        let targetURL: URL
+        if let relativePath, !relativePath.isEmpty {
+            targetURL = rootURL.appendingPathComponent(relativePath)
+        } else {
+            targetURL = rootURL
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+    }
+
+    func retryLoadActiveTab() {
+        guard let activeTab else { return }
+        discardBuffer(for: activeTab.id)
+        ensureActiveTabBufferLoaded()
+    }
+
     // MARK: - Live Filesystem Watching (`FSEvents`)
 
     private func updateActiveProjectFileWatcher() {

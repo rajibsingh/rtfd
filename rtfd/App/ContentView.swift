@@ -80,6 +80,17 @@ private struct ActiveDocumentContentView: View {
                         Label("Unable to Open Document", systemImage: "exclamationmark.triangle")
                     } description: {
                         Text(loadError)
+                    } actions: {
+                        HStack(spacing: 10) {
+                            Button("Retry") {
+                                store.retryLoadActiveTab()
+                            }
+                            if let projectID = store.activeProjectID {
+                                Button("Reveal in Finder") {
+                                    store.revealInFinder(projectID: projectID, relativePath: tab.relativePath)
+                                }
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {

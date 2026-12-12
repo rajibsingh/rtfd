@@ -153,6 +153,8 @@ private struct ProjectSectionView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("\(project.displayName) project")
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
             .contextMenu {
                 if projectError == nil {
                     Button("New Markdown File…") {
@@ -162,6 +164,10 @@ private struct ProjectSectionView: View {
                     Button("New Folder…") {
                         store.selectProject(id: project.id)
                         onRequestNewFolder("")
+                    }
+                    Divider()
+                    Button("Reveal in Finder") {
+                        store.revealInFinder(projectID: project.id)
                     }
                     Divider()
                 } else {
@@ -288,6 +294,8 @@ private struct ExplorerNodeRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(node.isDirectory ? "\(node.name) folder" : node.name)
+            .accessibilityValue(node.isDirectory ? (isExpanded ? "Expanded" : "Collapsed") : (isSelectedFile ? "Open" : ""))
             .contextMenu {
                 if node.isDirectory {
                     Button("New Markdown File…") {
@@ -297,6 +305,9 @@ private struct ExplorerNodeRow: View {
                         onRequestNewFolder(node.relativePath)
                     }
                     Divider()
+                    Button("Reveal in Finder") {
+                        store.revealInFinder(projectID: projectID, relativePath: node.relativePath)
+                    }
                     Button("Rename…") {
                         onRequestRename(node)
                     }
@@ -306,6 +317,9 @@ private struct ExplorerNodeRow: View {
                 } else {
                     Button("Open") {
                         store.openFile(relativePath: node.relativePath)
+                    }
+                    Button("Reveal in Finder") {
+                        store.revealInFinder(projectID: projectID, relativePath: node.relativePath)
                     }
                     Divider()
                     Button("Rename…") {
