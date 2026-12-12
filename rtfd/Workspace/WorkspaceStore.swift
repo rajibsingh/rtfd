@@ -8,6 +8,7 @@ import RTFDCore
 @Observable
 final class WorkspaceStore {
     let formatRegistry: DocumentFormatRegistry
+    let formattedWebViewController: ReusableMarkdownWebViewController
     private let persistence: WorkspacePersistence
     private let bookmarkManager: BookmarkManager
     private let treeBuilder: FilteredTreeBuilder
@@ -43,9 +44,14 @@ final class WorkspaceStore {
         persistenceURL: URL? = nil
     ) {
         self.formatRegistry = formatRegistry
+        self.formattedWebViewController = ReusableMarkdownWebViewController()
         self.persistence = WorkspacePersistence(fileURL: persistenceURL ?? Self.defaultPersistenceURL())
         self.bookmarkManager = BookmarkManager()
         self.treeBuilder = FilteredTreeBuilder(formatRegistry: formatRegistry)
+
+        self.formattedWebViewController.onOpenLocalDocument = { [weak self] relativePath, fragment in
+            self?.openLinkedLocalDocument(relativePath: relativePath, fragment: fragment)
+        }
 
         loadPersistedWorkspace()
     }
@@ -591,6 +597,28 @@ final class WorkspaceStore {
         bufferLoadTasks[tabID]?.cancel()
         bufferLoadTasks.removeValue(forKey: tabID)
         buffers.removeValue(forKey: tabID)
+        formattedWebViewController.clearScrollState(for: tabID)
+    }
+
+    func openLinkedLocalDocument(relativePath: String, fragment: String?) {
+        guard let activeProjectID,
+              let rootURL = resolvedProjectURLs[activeProjectID],
+              let targetURL = MarkdownPathResolver.safeFileURL(relativePath: relativePath, within: rootURL)
+        else { return }
+
+        guard formatRegistry.isSupported(targetURL),
+              FileManager.default.fileExists(atPath: targetURL.path)
+        else { return }
+
+        saveActiveTabIfDirty()
+        var session = sessions[activeProjectID] ?? TabSession()
+        let tab = session.openOrFocus(relativePath: relativePath, defaultViewMode: .formatted)
+        if let fragment {
+            formattedWebViewController.pendingFragmentByTab[tab.id] = fragment
+        }
+        sessions[activeProjectID] = session
+        persistWorkspace()
+        ensureActiveTabBufferLoaded()
     }
 
     // MARK: - Explorer File & Folder CRUD

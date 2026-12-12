@@ -95,9 +95,13 @@ private struct ActiveDocumentContentView: View {
                             }
                         )
                     case .formatted:
-                        FormattedPreviewPlaceholderView(
-                            text: buffer.text,
-                            onSwitchToSource: { store.toggleSourceView() }
+                        MarkdownFormattedView(
+                            controller: store.formattedWebViewController,
+                            tabID: tab.id,
+                            markdown: buffer.text,
+                            documentRelativePath: tab.relativePath,
+                            projectRootURL: store.activeProjectURL,
+                            findTriggerNonce: store.findTriggerNonce
                         )
                     }
                 }
@@ -112,46 +116,5 @@ private struct ActiveDocumentContentView: View {
         .onChange(of: tab.id) { _, _ in
             store.ensureActiveTabBufferLoaded()
         }
-    }
-}
-
-/// Interim read-only preview used until Phase 4 replaces it with the bundled offline `WKWebView` renderer.
-private struct FormattedPreviewPlaceholderView: View {
-    let text: String
-    let onSwitchToSource: () -> Void
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles")
-                        .foregroundStyle(.secondary)
-                    Text("Basic preview — full GFM, Mermaid, KaTeX & syntax-highlighted renderer arrives in Phase 4.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Edit Raw Text (⌘/)", action: onSwitchToSource)
-                        .controlSize(.small)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-
-                if let rendered = try? AttributedString(
-                    markdown: text,
-                    options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-                ) {
-                    Text(rendered)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text(text)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(24)
-        }
-        .background(Color(nsColor: .textBackgroundColor))
     }
 }

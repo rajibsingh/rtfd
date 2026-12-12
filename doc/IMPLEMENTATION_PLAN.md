@@ -106,29 +106,29 @@ Keeping pure logic (`RTFDCore`) in a local Swift Package allows fast headless un
 
 ---
 
-## Phase 4: Local Bundled Formatted Markdown Viewer (`WKWebView`)
+## Phase 4: Local Bundled Formatted Markdown Viewer (`WKWebView`) *(Completed)*
 
 **Goal**: Rich, fast, offline-first formatted Markdown view reusing a single `WKWebView` per window.
 
-- [ ] Assemble pinned local web assets in `rtfd/Resources/Renderer/` (bundled in app, zero CDN dependencies):
+- [x] Assemble pinned local web assets in `rtfd/Resources/Renderer.bundle/` (bundled in app, zero CDN dependencies):
   - HTML template + macOS HIG CSS (`prefers-color-scheme: light/dark`, fluid width matching pane size).
-  - Markdown/GFM + YAML frontmatter rendering pipeline (e.g., `swift-markdown` or bundled JS parser with YAML frontmatter card/table formatting).
-  - Local syntax highlighter (code block highlighting).
-  - Local **KaTeX** (JS, CSS, and local WOFF2 fonts) for inline and block LaTeX math.
-  - Local **Mermaid** bundle for offline diagram rendering (theme-matched to light/dark mode).
-- [ ] Implement `RTFDAssetSchemeHandler` (`rtfd-asset://`) serving:
+  - Markdown/GFM + YAML frontmatter rendering pipeline (`marked` v15.0.7 + Swift `MarkdownFrontmatterParser` with collapsible frontmatter card).
+  - Local syntax highlighter (`highlight.js` v11.11.1).
+  - Local **KaTeX** (v0.16.21 JS, CSS, and 20 local WOFF2 fonts) for inline and block LaTeX math.
+  - Local **Mermaid** (v11.4.1) bundle for offline diagram rendering (theme-matched to light/dark mode).
+- [x] Implement `RTFDAssetSchemeHandler` (`rtfd-asset://`) serving:
   - Bundled renderer assets from `Bundle.main`.
   - Local relative images strictly scoped inside the active project's security-scoped root (rejecting path traversal outside project root).
-- [ ] Enforce strict Content Security Policy (CSP) on rendered HTML:
+- [x] Enforce strict Content Security Policy (CSP) on rendered HTML:
   - `default-src 'none'; script-src rtfd-asset:; style-src rtfd-asset: 'unsafe-inline'; font-src rtfd-asset:; img-src rtfd-asset: https: data:;`
   - Permits remote `https://` images while blocking all remote scripts, stylesheets, fonts, frames, and `fetch`/`XHR` requests.
-- [ ] Implement `ReusableMarkdownWebView` controller:
+- [x] Implement `ReusableMarkdownWebViewController`:
   - Maintains a **single shared `WKWebView`** instance for the window's active formatted tab.
   - Swaps content smoothly on tab/project switch and tracks/restores per-tab vertical scroll position.
-- [ ] Implement `WKNavigationDelegate` link interception:
+- [x] Implement `WKNavigationDelegate` and script link interception:
   - Relative links to local supported documents resolve against the current document directory and open/refocus a tab in the active project.
   - External `http://` / `https://` links open in the default macOS browser via `NSWorkspace.shared.open(_:)`.
-- [ ] Implement active-document search (`Cmd+F`) in formatted view using `WKWebView.find(_:configuration:)` with a lightweight native macOS find bar overlay (next/previous match, dismiss on `Esc`).
+- [x] Implement active-document search (`Cmd+F`) in formatted view using `WKWebView.find(_:configuration:)` with a lightweight native macOS find bar overlay (next/previous match, dismiss on `Esc`).
 
 **Verification**:
 - Kitchen-sink Markdown test fixture verifying: headings, tables, task lists, strikethrough, syntax-highlighted code blocks, YAML frontmatter, inline + block LaTeX math, Mermaid diagrams (flowchart/sequence), local images, remote `https://` images, relative `.md` links (opening/refocusing tabs), external `https://` links (opening browser), light/dark mode toggling, and `Cmd+F` search.
