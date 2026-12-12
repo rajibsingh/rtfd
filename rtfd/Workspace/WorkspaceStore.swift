@@ -12,6 +12,7 @@ final class WorkspaceStore {
     private let persistence: WorkspacePersistence
     private let bookmarkManager: BookmarkManager
     private let treeBuilder: FilteredTreeBuilder
+    private let fileWatcher: ProjectFileWatcher
 
     var projects: [ProjectRecord] = []
     var activeProjectID: UUID?
@@ -37,7 +38,14 @@ final class WorkspaceStore {
     var userErrorMessage: String?
 
     private var treeScanTask: Task<Void, Never>?
+    private var treeRefreshDebounceTask: Task<Void, Never>?
     private var bufferLoadTasks: [UUID: Task<Void, Never>] = [:]
+    private var autoSaveTasks: [UUID: Task<Void, Never>] = [:]
+    /// Brief guard tracking files just written by `rtfd` itself so FSEvents ignores self-writes.
+    private var recentSelfWrites: [String: Date] = [:]
+
+    private static let autoSaveDebounceNanoseconds: UInt64 = 1_500_000_000
+    private static let selfWriteGuardInterval: TimeInterval = 1.5
 
     init(
         formatRegistry: DocumentFormatRegistry = .v1Default,
@@ -48,6 +56,7 @@ final class WorkspaceStore {
         self.persistence = WorkspacePersistence(fileURL: persistenceURL ?? Self.defaultPersistenceURL())
         self.bookmarkManager = BookmarkManager()
         self.treeBuilder = FilteredTreeBuilder(formatRegistry: formatRegistry)
+        self.fileWatcher = ProjectFileWatcher()
 
         self.formattedWebViewController.onOpenLocalDocument = { [weak self] relativePath, fragment in
             self?.openLinkedLocalDocument(relativePath: relativePath, fragment: fragment)
@@ -177,6 +186,7 @@ final class WorkspaceStore {
             }
 
             refreshActiveProjectTree()
+            updateActiveProjectFileWatcher()
             ensureActiveTabBufferLoaded()
         } catch {
             userErrorMessage = "Failed to load saved workspace: \(error.localizedDescription)"
@@ -225,8 +235,7 @@ final class WorkspaceStore {
     }
 
     func addProject(url: URL) {
-        let standardizedURL = url.standardizedFileURL
-        let standardizedPath = standardizedURL.path
+        let standardizedPath = url.standardizedFileURL.path
 
         if let existing = projects.first(where: { $0.lastKnownPath == standardizedPath }) {
             selectProject(id: existing.id)
@@ -235,20 +244,20 @@ final class WorkspaceStore {
 
         let bookmarkData: Data?
         do {
-            bookmarkData = try bookmarkManager.createBookmark(for: standardizedURL)
+            bookmarkData = try bookmarkManager.createBookmark(for: url)
         } catch {
             bookmarkData = nil
             userErrorMessage = "Added project, but could not persist sandbox bookmark: \(error.localizedDescription)"
         }
 
         let record = ProjectRecord(
-            displayName: standardizedURL.lastPathComponent,
+            displayName: url.lastPathComponent,
             bookmarkData: bookmarkData,
             lastKnownPath: standardizedPath
         )
 
-        bookmarkManager.registerActiveURL(standardizedURL, for: record.id, isSecurityScoped: true)
-        resolvedProjectURLs[record.id] = standardizedURL
+        bookmarkManager.registerActiveURL(url, for: record.id, isSecurityScoped: true)
+        resolvedProjectURLs[record.id] = url
         projectErrors.removeValue(forKey: record.id)
 
         projects.append(record)
@@ -257,6 +266,7 @@ final class WorkspaceStore {
 
         persistWorkspace()
         refreshActiveProjectTree()
+        updateActiveProjectFileWatcher()
     }
 
     func relinkProject(id: UUID) {
@@ -270,22 +280,23 @@ final class WorkspaceStore {
         panel.allowsMultipleSelection = false
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let standardizedURL = url.standardizedFileURL
+        let standardizedPath = url.standardizedFileURL.path
 
         do {
-            let bookmark = try bookmarkManager.createBookmark(for: standardizedURL)
+            let bookmark = try bookmarkManager.createBookmark(for: url)
             projects[index].bookmarkData = bookmark
-            projects[index].displayName = standardizedURL.lastPathComponent
-            projects[index].lastKnownPath = standardizedURL.path
+            projects[index].displayName = url.lastPathComponent
+            projects[index].lastKnownPath = standardizedPath
 
-            bookmarkManager.registerActiveURL(standardizedURL, for: id, isSecurityScoped: true)
-            resolvedProjectURLs[id] = standardizedURL
+            bookmarkManager.registerActiveURL(url, for: id, isSecurityScoped: true)
+            resolvedProjectURLs[id] = url
             projectErrors.removeValue(forKey: id)
 
-            pruneMissingTabs(for: id, rootURL: standardizedURL)
+            pruneMissingTabs(for: id, rootURL: url)
             persistWorkspace()
             if activeProjectID == id {
                 refreshActiveProjectTree()
+                updateActiveProjectFileWatcher()
             }
         } catch {
             userErrorMessage = "Could not relink project folder: \(error.localizedDescription)"
@@ -304,6 +315,7 @@ final class WorkspaceStore {
         }
         persistWorkspace()
         refreshActiveProjectTree()
+        updateActiveProjectFileWatcher()
         ensureActiveTabBufferLoaded()
     }
 
@@ -327,6 +339,7 @@ final class WorkspaceStore {
 
         persistWorkspace()
         refreshActiveProjectTree()
+        updateActiveProjectFileWatcher()
         ensureActiveTabBufferLoaded()
     }
 
@@ -470,6 +483,12 @@ final class WorkspaceStore {
         else { return }
         if let tab = session.openTabs.first(where: { $0.id == id }) {
             saveTabIfDirty(tab: tab, in: activeProjectID)
+            // If pre-write verification detected an external conflict, focus the tab so the user can resolve it.
+            if buffers[id]?.hasConflict == true {
+                session.activeTabID = id
+                sessions[activeProjectID] = session
+                return
+            }
         }
         discardBuffer(for: id)
         session.closeTab(id: id)
@@ -498,7 +517,119 @@ final class WorkspaceStore {
         findTriggerNonce += 1
     }
 
-    // MARK: - Document Buffer Loading, Editing & Saving
+    // MARK: - Live Filesystem Watching (`FSEvents`)
+
+    private func updateActiveProjectFileWatcher() {
+        guard let projectID = activeProjectID,
+              let rootURL = resolvedProjectURLs[projectID]
+        else {
+            fileWatcher.stop()
+            return
+        }
+
+        fileWatcher.watch(rootURL: rootURL) { [weak self] batch in
+            self?.handleFileWatcherEvents(batch, for: projectID)
+        }
+    }
+
+    private func handleFileWatcherEvents(_ batch: ProjectFileEventBatch, for projectID: UUID) {
+        guard activeProjectID == projectID,
+              let rootURL = resolvedProjectURLs[projectID]
+        else { return }
+
+        pruneExpiredSelfWrites()
+
+        if batch.hasStructuralChange {
+            scheduleDebouncedTreeRefresh()
+        }
+
+        guard let session = sessions[projectID] else { return }
+
+        for tab in session.openTabs {
+            guard let buffer = buffers[tab.id],
+                  buffer.isLoaded,
+                  buffer.loadError == nil,
+                  let lastSynced = buffer.lastSyncedSnapshot
+            else { continue }
+
+            let fileURL = rootURL.appendingPathComponent(tab.relativePath).standardizedFileURL
+            let standardizedPath = fileURL.path
+
+            // Skip self-writes that just happened
+            if isRecentSelfWrite(path: standardizedPath) {
+                continue
+            }
+
+            // Evaluate if this file (or a structural/parent change) was reported
+            let fileAffected = batch.hasStructuralChange || batch.changedPaths.contains(standardizedPath)
+            guard fileAffected else { continue }
+
+            evaluateExternalChange(for: tab, in: projectID, fileURL: fileURL, isDirty: buffer.isDirty, lastSynced: lastSynced)
+        }
+    }
+
+    private func scheduleDebouncedTreeRefresh() {
+        treeRefreshDebounceTask?.cancel()
+        treeRefreshDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            self?.refreshActiveProjectTree()
+        }
+    }
+
+    private func evaluateExternalChange(
+        for tab: DocumentTab,
+        in projectID: UUID,
+        fileURL: URL,
+        isDirty: Bool,
+        lastSynced: FileSnapshot
+    ) {
+        do {
+            let outcome = try DocumentSyncEngine.evaluateExternalChange(
+                at: fileURL,
+                isDirty: isDirty,
+                lastSynced: lastSynced
+            )
+
+            guard var buffer = buffers[tab.id] else { return }
+
+            switch outcome {
+            case .noContentChange:
+                break
+
+            case .autoReload(let text, let snapshot):
+                buffer.text = text
+                buffer.isDirty = false
+                buffer.lastSyncedSnapshot = snapshot
+                buffer.conflict = nil
+                buffer.externalRevision += 1
+                buffers[tab.id] = buffer
+
+            case .conflictModifiedOnDisk(let diskText, let diskSnapshot):
+                cancelAutoSave(for: tab.id)
+                buffer.conflict = .modifiedOnDisk(diskText: diskText, diskSnapshot: diskSnapshot)
+                buffers[tab.id] = buffer
+
+            case .conflictDeletedOnDisk:
+                cancelAutoSave(for: tab.id)
+                buffer.conflict = .deletedOnDisk
+                buffers[tab.id] = buffer
+
+            case .deletedClean:
+                discardBuffer(for: tab.id)
+                if var session = sessions[projectID] {
+                    session.closeTab(id: tab.id)
+                    sessions[projectID] = session
+                    persistWorkspace()
+                    ensureActiveTabBufferLoaded()
+                }
+            }
+        } catch {
+            // Transient mid-write read error from an external tool; next coalesced event will re-check.
+        }
+    }
+
+    // MARK: - Document Buffer Loading, Debounced Auto-Save & Conflict Resolution
 
     func ensureActiveTabBufferLoaded() {
         guard let projectID = activeProjectID,
@@ -518,13 +649,9 @@ final class WorkspaceStore {
         buffers[tabID] = DocumentBuffer(isLoaded: false)
 
         bufferLoadTasks[tabID] = Task { [weak self] in
-            let result: Result<String, Error> = await Task.detached(priority: .userInitiated) {
+            let result: Result<(text: String, snapshot: FileSnapshot), Error> = await Task.detached(priority: .userInitiated) {
                 do {
-                    let data = try Data(contentsOf: fileURL)
-                    guard let text = String(data: data, encoding: .utf8) else {
-                        throw CocoaError(.fileReadInapplicableStringEncoding)
-                    }
-                    return .success(text)
+                    return .success(try DocumentSyncEngine.load(at: fileURL))
                 } catch {
                     return .failure(error)
                 }
@@ -535,15 +662,16 @@ final class WorkspaceStore {
             guard !Task.isCancelled else { return }
 
             switch result {
-            case .success(let text):
+            case .success(let loaded):
                 let nextRev = (self.buffers[tabID]?.externalRevision ?? 0) + 1
                 self.buffers[tabID] = DocumentBuffer(
-                    text: text,
+                    text: loaded.text,
                     isDirty: false,
                     isLoaded: true,
                     loadError: nil,
                     externalRevision: nextRev,
-                    hasConflict: false
+                    lastSyncedSnapshot: loaded.snapshot,
+                    conflict: nil
                 )
             case .failure(let error):
                 self.buffers[tabID] = DocumentBuffer(
@@ -552,7 +680,8 @@ final class WorkspaceStore {
                     isLoaded: true,
                     loadError: "Could not read \"\(tab.title)\": \(error.localizedDescription)",
                     externalRevision: 0,
-                    hasConflict: false
+                    lastSyncedSnapshot: nil,
+                    conflict: nil
                 )
             }
         }
@@ -564,6 +693,31 @@ final class WorkspaceStore {
         buffer.text = newText
         buffer.isDirty = true
         buffers[tabID] = buffer
+
+        if !buffer.hasConflict {
+            scheduleDebouncedAutoSave(for: tabID)
+        }
+    }
+
+    private func scheduleDebouncedAutoSave(for tabID: UUID) {
+        cancelAutoSave(for: tabID)
+        guard let projectID = activeProjectID else { return }
+
+        autoSaveTasks[tabID] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.autoSaveDebounceNanoseconds)
+            guard !Task.isCancelled, let self else { return }
+            self.autoSaveTasks.removeValue(forKey: tabID)
+
+            guard let session = self.sessions[projectID],
+                  let tab = session.openTabs.first(where: { $0.id == tabID })
+            else { return }
+            self.saveTabIfDirty(tab: tab, in: projectID)
+        }
+    }
+
+    private func cancelAutoSave(for tabID: UUID) {
+        autoSaveTasks[tabID]?.cancel()
+        autoSaveTasks.removeValue(forKey: tabID)
     }
 
     func saveActiveTabIfDirty() {
@@ -576,6 +730,8 @@ final class WorkspaceStore {
     }
 
     private func saveTabIfDirty(tab: DocumentTab, in projectID: UUID) {
+        cancelAutoSave(for: tab.id)
+
         guard var buffer = buffers[tab.id],
               buffer.isLoaded,
               buffer.isDirty,
@@ -583,21 +739,128 @@ final class WorkspaceStore {
               let rootURL = resolvedProjectURLs[projectID]
         else { return }
 
-        let fileURL = rootURL.appendingPathComponent(tab.relativePath)
+        let fileURL = rootURL.appendingPathComponent(tab.relativePath).standardizedFileURL
         do {
-            try buffer.text.write(to: fileURL, atomically: true, encoding: .utf8)
+            if let lastSynced = buffer.lastSyncedSnapshot {
+                let outcome = try DocumentSyncEngine.saveIfUnchanged(
+                    text: buffer.text,
+                    to: fileURL,
+                    lastSynced: lastSynced
+                )
+                switch outcome {
+                case .saved(let newSnapshot):
+                    recordSelfWrite(path: fileURL.path)
+                    buffer.isDirty = false
+                    buffer.lastSyncedSnapshot = newSnapshot
+                    buffer.conflict = nil
+                    buffers[tab.id] = buffer
+
+                case .conflictModifiedOnDisk(let diskText, let diskSnapshot):
+                    buffer.conflict = .modifiedOnDisk(diskText: diskText, diskSnapshot: diskSnapshot)
+                    buffers[tab.id] = buffer
+
+                case .conflictDeletedOnDisk:
+                    buffer.conflict = .deletedOnDisk
+                    buffers[tab.id] = buffer
+                }
+            } else {
+                let newSnapshot = try DocumentSyncEngine.forceSave(text: buffer.text, to: fileURL)
+                recordSelfWrite(path: fileURL.path)
+                buffer.isDirty = false
+                buffer.lastSyncedSnapshot = newSnapshot
+                buffers[tab.id] = buffer
+            }
+        } catch {
+            userErrorMessage = "Could not save \"\(tab.title)\": \(error.localizedDescription)"
+        }
+    }
+
+    func resolveConflictByReloading(tabID: UUID) {
+        guard let projectID = activeProjectID,
+              let rootURL = resolvedProjectURLs[projectID],
+              let session = sessions[projectID],
+              let tab = session.openTabs.first(where: { $0.id == tabID }),
+              var buffer = buffers[tabID],
+              let conflict = buffer.conflict
+        else { return }
+
+        cancelAutoSave(for: tabID)
+
+        switch conflict {
+        case .modifiedOnDisk(let cachedDiskText, let cachedSnapshot):
+            let fileURL = rootURL.appendingPathComponent(tab.relativePath)
+            if let fresh = try? DocumentSyncEngine.load(at: fileURL) {
+                buffer.text = fresh.text
+                buffer.lastSyncedSnapshot = fresh.snapshot
+            } else {
+                buffer.text = cachedDiskText
+                buffer.lastSyncedSnapshot = cachedSnapshot
+            }
             buffer.isDirty = false
-            buffers[tab.id] = buffer
+            buffer.conflict = nil
+            buffer.externalRevision += 1
+            buffers[tabID] = buffer
+
+        case .deletedOnDisk:
+            discardBuffer(for: tabID)
+            var updatedSession = session
+            updatedSession.closeTab(id: tabID)
+            sessions[projectID] = updatedSession
+            persistWorkspace()
+            ensureActiveTabBufferLoaded()
+        }
+    }
+
+    func resolveConflictByKeepingLocal(tabID: UUID) {
+        guard let projectID = activeProjectID,
+              let rootURL = resolvedProjectURLs[projectID],
+              let session = sessions[projectID],
+              let tab = session.openTabs.first(where: { $0.id == tabID }),
+              var buffer = buffers[tabID]
+        else { return }
+
+        cancelAutoSave(for: tabID)
+        let wasDeleted = (buffer.conflict == .deletedOnDisk)
+        let fileURL = rootURL.appendingPathComponent(tab.relativePath).standardizedFileURL
+
+        do {
+            let newSnapshot = try DocumentSyncEngine.forceSave(text: buffer.text, to: fileURL)
+            recordSelfWrite(path: fileURL.path)
+            buffer.isDirty = false
+            buffer.lastSyncedSnapshot = newSnapshot
+            buffer.conflict = nil
+            buffers[tabID] = buffer
+
+            if wasDeleted {
+                refreshActiveProjectTree()
+            }
         } catch {
             userErrorMessage = "Could not save \"\(tab.title)\": \(error.localizedDescription)"
         }
     }
 
     private func discardBuffer(for tabID: UUID) {
+        cancelAutoSave(for: tabID)
         bufferLoadTasks[tabID]?.cancel()
         bufferLoadTasks.removeValue(forKey: tabID)
         buffers.removeValue(forKey: tabID)
         formattedWebViewController.clearScrollState(for: tabID)
+    }
+
+    private func recordSelfWrite(path: String) {
+        recentSelfWrites[path] = Date()
+    }
+
+    private func isRecentSelfWrite(path: String) -> Bool {
+        guard let timestamp = recentSelfWrites[path] else { return false }
+        return Date().timeIntervalSince(timestamp) < Self.selfWriteGuardInterval
+    }
+
+    private func pruneExpiredSelfWrites() {
+        let now = Date()
+        recentSelfWrites = recentSelfWrites.filter {
+            now.timeIntervalSince($0.value) < Self.selfWriteGuardInterval
+        }
     }
 
     func openLinkedLocalDocument(relativePath: String, fragment: String?) {
@@ -649,6 +912,7 @@ final class WorkspaceStore {
 
         do {
             try "".write(to: targetURL, atomically: true, encoding: .utf8)
+            recordSelfWrite(path: targetURL.standardizedFileURL.path)
             expandAncestors(of: relativePath, in: activeProjectID)
             openFile(relativePath: relativePath, defaultViewMode: .rawText)
             refreshActiveProjectTree()
@@ -773,6 +1037,7 @@ final class WorkspaceStore {
 
             persistWorkspace()
             refreshActiveProjectTree()
+            updateActiveProjectFileWatcher()
             ensureActiveTabBufferLoaded()
         } catch {
             userErrorMessage = "Could not move \"\(node.name)\" to Trash: \(error.localizedDescription)"

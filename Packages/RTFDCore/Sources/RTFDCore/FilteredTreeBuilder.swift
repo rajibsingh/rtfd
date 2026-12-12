@@ -81,11 +81,20 @@ public struct FilteredTreeBuilder: Sendable {
     ) throws -> [ExplorerNode] {
         let fm = FileManager.default
         let resourceKeys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey]
-        let entries = try fm.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: Array(resourceKeys),
-            options: []
-        )
+        let entries: [URL]
+        do {
+            entries = try fm.contentsOfDirectory(
+                at: directoryURL,
+                includingPropertiesForKeys: Array(resourceKeys),
+                options: []
+            )
+        } catch {
+            // Propagate errors reading the project root itself, but skip unreadable nested folders
+            if relativeDir.isEmpty {
+                throw error
+            }
+            return []
+        }
 
         var directories: [ExplorerNode] = []
         var files: [ExplorerNode] = []

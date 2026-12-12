@@ -1,15 +1,28 @@
 import Foundation
+import RTFDCore
 
-/// In-memory editing buffer and load state for an open Markdown document tab.
+/// Active conflict state when an external tool modifies or deletes an open file with unsaved local edits.
+enum DocumentConflict: Equatable, Sendable {
+    case modifiedOnDisk(diskText: String, diskSnapshot: FileSnapshot)
+    case deletedOnDisk
+}
+
+/// In-memory editing buffer, disk snapshot, and conflict state for an open Markdown document tab.
 struct DocumentBuffer: Equatable, Sendable {
     var text: String
     var isDirty: Bool
     var isLoaded: Bool
     var loadError: String?
-    /// Incremented whenever disk content is forcibly loaded/reloaded so the editor knows to replace its text.
+    /// Incremented whenever disk content is loaded or reloaded so the editor replaces its text cleanly.
     var externalRevision: Int
-    /// Set by Phase 5 `DocumentSyncEngine` when an external modification conflicts with unsaved local edits.
-    var hasConflict: Bool
+    /// Last snapshot known to be synchronized with disk (used for pre-write verification & external change checks).
+    var lastSyncedSnapshot: FileSnapshot?
+    /// Non-nil when an external edit/deletion conflicts with unsaved local edits (pauses auto-save).
+    var conflict: DocumentConflict?
+
+    var hasConflict: Bool {
+        conflict != nil
+    }
 
     init(
         text: String = "",
@@ -17,13 +30,15 @@ struct DocumentBuffer: Equatable, Sendable {
         isLoaded: Bool = false,
         loadError: String? = nil,
         externalRevision: Int = 0,
-        hasConflict: Bool = false
+        lastSyncedSnapshot: FileSnapshot? = nil,
+        conflict: DocumentConflict? = nil
     ) {
         self.text = text
         self.isDirty = isDirty
         self.isLoaded = isLoaded
         self.loadError = loadError
         self.externalRevision = externalRevision
-        self.hasConflict = hasConflict
+        self.lastSyncedSnapshot = lastSyncedSnapshot
+        self.conflict = conflict
     }
 }

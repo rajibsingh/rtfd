@@ -83,26 +83,37 @@ private struct ActiveDocumentContentView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    switch tab.viewMode {
-                    case .rawText:
-                        MarkdownTextEditorView(
-                            tabID: tab.id,
-                            text: buffer.text,
-                            externalRevision: buffer.externalRevision,
-                            findTriggerNonce: store.findTriggerNonce,
-                            onTextChange: { newText in
-                                store.updateBufferText(newText, for: tab.id)
-                            }
-                        )
-                    case .formatted:
-                        MarkdownFormattedView(
-                            controller: store.formattedWebViewController,
-                            tabID: tab.id,
-                            markdown: buffer.text,
-                            documentRelativePath: tab.relativePath,
-                            projectRootURL: store.activeProjectURL,
-                            findTriggerNonce: store.findTriggerNonce
-                        )
+                    VStack(spacing: 0) {
+                        if let conflict = buffer.conflict {
+                            DocumentConflictBannerView(
+                                fileName: tab.title,
+                                conflict: conflict,
+                                onReloadFromDisk: { store.resolveConflictByReloading(tabID: tab.id) },
+                                onKeepLocalChanges: { store.resolveConflictByKeepingLocal(tabID: tab.id) }
+                            )
+                        }
+
+                        switch tab.viewMode {
+                        case .rawText:
+                            MarkdownTextEditorView(
+                                tabID: tab.id,
+                                text: buffer.text,
+                                externalRevision: buffer.externalRevision,
+                                findTriggerNonce: store.findTriggerNonce,
+                                onTextChange: { newText in
+                                    store.updateBufferText(newText, for: tab.id)
+                                }
+                            )
+                        case .formatted:
+                            MarkdownFormattedView(
+                                controller: store.formattedWebViewController,
+                                tabID: tab.id,
+                                markdown: buffer.text,
+                                documentRelativePath: tab.relativePath,
+                                projectRootURL: store.activeProjectURL,
+                                findTriggerNonce: store.findTriggerNonce
+                            )
+                        }
                     }
                 }
             } else {

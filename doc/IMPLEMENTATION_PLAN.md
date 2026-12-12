@@ -135,21 +135,21 @@ Keeping pure logic (`RTFDCore`) in a local Swift Package allows fast headless un
 
 ---
 
-## Phase 5: Live Filesystem Watching, Auto-Save & Agentic Conflict Safety
+## Phase 5: Live Filesystem Watching, Auto-Save & Agentic Conflict Safety *(Completed)*
 
 **Goal**: Seamless collaboration with agentic coding tools modifying documentation on disk without data loss or polling overhead.
 
-- [ ] Implement `DocumentSyncEngine` in `RTFDCore`:
+- [x] Implement `DocumentSyncEngine` in `RTFDCore`:
   - Tracks last-synced `FileSnapshot` (`mtime`, `fileSize`, `sha256Hash`) for each open document.
   - Debounced auto-save (1.5s typing pause) plus immediate flush on tab switch, project switch, and window resign/close.
   - **Pre-write verification**: compares live disk snapshot against last-synced snapshot before writing.
     - Unchanged on disk → atomic write, update snapshot, set brief self-write guard.
     - Changed on disk → abort write, pause auto-save for that tab, surface conflict state.
-- [ ] Implement `ProjectFileWatcher` using `FSEvents` (`FSEventStreamCreate`) on the active project root (coalesced latency, zero polling):
+- [x] Implement `ProjectFileWatcher` using `FSEvents` (`FSEventStreamCreate`) on the active project root (coalesced latency, zero polling):
   - Incrementally refreshes the active project's filtered Explorer tree when external tools add, rename, or delete files/folders.
   - Notifies open tabs when their backing file changes on disk (filtering self-writes):
     - Clean buffer → automatic reload + formatted/raw view refresh preserving scroll position.
-    - Dirty buffer → pause auto-save and show conflict banner/alert (**Reload from Disk** vs. **Keep Local Changes**).
+    - Dirty buffer → pause auto-save and show inline conflict banner (**Reload from Disk** vs. **Keep Local Changes**).
 
 **Verification**:
 - Unit tests in `RTFDCoreTests` covering every state transition in `DocumentSyncEngine` (clean reload, dirty conflict, pre-write race detection, keep-local overwrite, reload-discard).
