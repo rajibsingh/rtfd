@@ -5,12 +5,14 @@ import WebKit
 
 /// Custom `WKURLSchemeHandler` serving strictly local resources under `rtfd-asset://`:
 /// - `rtfd-asset://bundle/<path>` → app-bundled assets in `Renderer.bundle`
-/// - `rtfd-asset://project/<path>` → local project images within the active security-scoped project root
+/// - `rtfd-asset://project/?ref=<rawRelativeRef>` → local project images resolved via `MarkdownPathResolver`
+/// - `rtfd-asset://project/<relativePath>` → direct project-relative asset paths
 @MainActor
 final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "rtfd-asset"
 
     var activeProjectRootURL: URL?
+    var activeDocumentRelativePath: String = ""
 
     private let rendererBundleURL: URL?
 
@@ -26,15 +28,17 @@ final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         let host = requestURL.host ?? ""
-        let rawPath = requestURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let relativePath = rawPath.removingPercentEncoding ?? rawPath
-
         let resolvedFileURL: URL?
+
         switch host {
         case "bundle":
+            let rawPath = requestURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let relativePath = rawPath.removingPercentEncoding ?? rawPath
             resolvedFileURL = resolveBundleFile(relativePath: relativePath)
+
         case "project":
-            resolvedFileURL = resolveProjectFile(relativePath: relativePath)
+            resolvedFileURL = resolveProjectFile(for: requestURL)
+
         default:
             resolvedFileURL = nil
         }
@@ -42,38 +46,61 @@ final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         guard let fileURL = resolvedFileURL,
               let data = try? Data(contentsOf: fileURL)
         else {
-            let response = HTTPURLResponse(
+            respond(
+                to: urlSchemeTask,
                 url: requestURL,
                 statusCode: 404,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/plain; charset=utf-8"]
-            ) ?? URLResponse(url: requestURL, mimeType: "text/plain", expectedContentLength: 0, textEncodingName: "utf-8")
-            urlSchemeTask.didReceive(response)
-            urlSchemeTask.didFinish()
+                mimeType: "text/plain; charset=utf-8",
+                data: Data(),
+                cacheControl: "no-cache"
+            )
             return
         }
 
-        let mimeType = Self.mimeType(for: fileURL)
-        let headers: [String: String] = [
-            "Content-Type": mimeType,
-            "Content-Length": "\(data.count)",
-            "Cache-Control": host == "bundle" ? "max-age=3600" : "no-cache"
-        ]
-
-        let response = HTTPURLResponse(
+        respond(
+            to: urlSchemeTask,
             url: requestURL,
             statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: headers
-        ) ?? URLResponse(url: requestURL, mimeType: mimeType, expectedContentLength: data.count, textEncodingName: nil)
-
-        urlSchemeTask.didReceive(response)
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
+            mimeType: Self.mimeType(for: fileURL),
+            data: data,
+            cacheControl: host == "bundle" ? "max-age=3600" : "no-cache"
+        )
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
-        // Responses complete synchronously from local disk; nothing in-flight to cancel.
+        // Local disk reads complete synchronously; nothing in-flight to cancel.
+    }
+
+    private func respond(
+        to task: any WKURLSchemeTask,
+        url: URL,
+        statusCode: Int,
+        mimeType: String,
+        data: Data,
+        cacheControl: String
+    ) {
+        let headers: [String: String] = [
+            "Content-Type": mimeType,
+            "Content-Length": "\(data.count)",
+            "Cache-Control": cacheControl
+        ]
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: statusCode,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+        ) ?? URLResponse(
+            url: url,
+            mimeType: mimeType,
+            expectedContentLength: data.count,
+            textEncodingName: nil
+        )
+
+        task.didReceive(response)
+        if !data.isEmpty {
+            task.didReceive(data)
+        }
+        task.didFinish()
     }
 
     private func resolveBundleFile(relativePath: String) -> URL? {
@@ -81,8 +108,24 @@ final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         return MarkdownPathResolver.safeFileURL(relativePath: relativePath, within: bundleRoot)
     }
 
-    private func resolveProjectFile(relativePath: String) -> URL? {
+    private func resolveProjectFile(for requestURL: URL) -> URL? {
         guard let projectRoot = activeProjectRootURL?.standardizedFileURL else { return nil }
+
+        // Preferred path: `?ref=<rawRelativeRef>` resolved via Swift's single-source-of-truth MarkdownPathResolver
+        if let components = URLComponents(url: requestURL, resolvingAgainstBaseURL: false),
+           let rawRef = components.queryItems?.first(where: { $0.name == "ref" })?.value
+        {
+            guard let resolved = MarkdownPathResolver.resolveRelativeReference(
+                rawRef,
+                fromDocumentRelativePath: activeDocumentRelativePath
+            ) else {
+                return nil
+            }
+            return MarkdownPathResolver.safeFileURL(relativePath: resolved.relativePath, within: projectRoot)
+        }
+
+        let rawPath = requestURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let relativePath = rawPath.removingPercentEncoding ?? rawPath
         return MarkdownPathResolver.safeFileURL(relativePath: relativePath, within: projectRoot)
     }
 

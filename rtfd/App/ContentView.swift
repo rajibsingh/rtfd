@@ -69,7 +69,7 @@ private struct ActiveDocumentContentView: View {
     let tab: DocumentTab
 
     private var buffer: DocumentBuffer? {
-        store.buffers[tab.id]
+        store.syncController.buffers[tab.id]
     }
 
     var body: some View {
@@ -120,6 +120,7 @@ private struct ActiveDocumentContentView: View {
                                 controller: store.formattedWebViewController,
                                 tabID: tab.id,
                                 markdown: buffer.text,
+                                externalRevision: buffer.externalRevision,
                                 documentRelativePath: tab.relativePath,
                                 projectRootURL: store.activeProjectURL,
                                 findTriggerNonce: store.findTriggerNonce

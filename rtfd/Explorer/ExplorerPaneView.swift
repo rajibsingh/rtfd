@@ -9,7 +9,7 @@ struct ExplorerPaneView: View {
 
     var body: some View {
         Group {
-            if store.sortedProjects.isEmpty {
+            if store.projects.isEmpty {
                 ContentUnavailableView {
                     Label("No Projects", systemImage: "folder.badge.plus")
                 } description: {
@@ -24,13 +24,14 @@ struct ExplorerPaneView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(store.sortedProjects.enumerated()), id: \.element.id) { index, project in
+                        ForEach(Array(store.projects.enumerated()), id: \.element.id) { index, project in
                             if index > 0 {
                                 Divider()
                                     .padding(.vertical, 6)
                             }
                             ProjectSectionView(
                                 store: store,
+                                explorer: store.explorerController,
                                 project: project,
                                 isExpanded: store.activeProjectID == project.id,
                                 onRequestNewFile: { parentPath in
@@ -120,6 +121,7 @@ struct ExplorerPaneView: View {
 
 private struct ProjectSectionView: View {
     let store: WorkspaceStore
+    let explorer: ProjectExplorerController
     let project: ProjectRecord
     let isExpanded: Bool
     let onRequestNewFile: (String) -> Void
@@ -195,7 +197,7 @@ private struct ProjectSectionView: View {
                     .padding(.leading, 30)
                     .padding(.trailing, 12)
                     .padding(.vertical, 4)
-                } else if store.isLoadingTree && store.activeProjectTree.isEmpty {
+                } else if explorer.isLoadingTree && explorer.activeProjectTree.isEmpty {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
@@ -205,16 +207,17 @@ private struct ProjectSectionView: View {
                     }
                     .padding(.leading, 30)
                     .padding(.vertical, 4)
-                } else if store.activeProjectTree.isEmpty {
+                } else if explorer.activeProjectTree.isEmpty {
                     Text("No Markdown files found")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .padding(.leading, 30)
                         .padding(.vertical, 4)
                 } else {
-                    ForEach(store.activeProjectTree) { node in
+                    ForEach(explorer.activeProjectTree) { node in
                         ExplorerNodeRow(
                             store: store,
+                            explorer: explorer,
                             projectID: project.id,
                             node: node,
                             depth: 0,
@@ -232,6 +235,7 @@ private struct ProjectSectionView: View {
 
 private struct ExplorerNodeRow: View {
     let store: WorkspaceStore
+    let explorer: ProjectExplorerController
     let projectID: UUID
     let node: ExplorerNode
     let depth: Int
@@ -245,7 +249,7 @@ private struct ExplorerNodeRow: View {
     }
 
     private var isExpanded: Bool {
-        store.isFolderExpanded(node.relativePath, in: projectID)
+        explorer.isFolderExpanded(node.relativePath, in: projectID)
     }
 
     private var leadingPadding: CGFloat {
@@ -256,7 +260,7 @@ private struct ExplorerNodeRow: View {
         VStack(alignment: .leading, spacing: 1) {
             Button {
                 if node.isDirectory {
-                    store.toggleFolderExpanded(node.relativePath, in: projectID)
+                    explorer.toggleFolderExpanded(node.relativePath, in: projectID)
                 } else {
                     store.openFile(relativePath: node.relativePath)
                 }
@@ -335,6 +339,7 @@ private struct ExplorerNodeRow: View {
                 ForEach(node.children) { child in
                     ExplorerNodeRow(
                         store: store,
+                        explorer: explorer,
                         projectID: projectID,
                         node: child,
                         depth: depth + 1,
@@ -346,91 +351,5 @@ private struct ExplorerNodeRow: View {
                 }
             }
         }
-    }
-}
-
-private struct NamePromptState: Identifiable {
-    enum Mode {
-        case newFile(parentRelativePath: String)
-        case newFolder(parentRelativePath: String)
-        case rename(node: ExplorerNode)
-    }
-
-    let id = UUID()
-    let mode: Mode
-    let initialText: String
-
-    var title: String {
-        switch mode {
-        case .newFile: "New Markdown File"
-        case .newFolder: "New Folder"
-        case .rename(let node): node.isDirectory ? "Rename Folder" : "Rename File"
-        }
-    }
-
-    var placeholder: String {
-        switch mode {
-        case .newFile: "e.g. ARCHITECTURE.md"
-        case .newFolder: "e.g. guides"
-        case .rename: "New name"
-        }
-    }
-
-    var actionLabel: String {
-        switch mode {
-        case .newFile, .newFolder: "Create"
-        case .rename: "Rename"
-        }
-    }
-}
-
-private struct NameEntrySheet: View {
-    let prompt: NamePromptState
-    let onSubmit: (String) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var text: String
-    @FocusState private var isTextFieldFocused: Bool
-
-    init(prompt: NamePromptState, onSubmit: @escaping (String) -> Void) {
-        self.prompt = prompt
-        self.onSubmit = onSubmit
-        self._text = State(initialValue: prompt.initialText)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(prompt.title)
-                .font(.headline)
-
-            TextField(prompt.placeholder, text: $text)
-                .textFieldStyle(.roundedBorder)
-                .focused($isTextFieldFocused)
-                .onSubmit(submit)
-
-            HStack {
-                Spacer()
-                Button("Cancel") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Button(prompt.actionLabel, action: submit)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 340)
-        .onAppear {
-            isTextFieldFocused = true
-        }
-    }
-
-    private func submit() {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        onSubmit(trimmed)
-        dismiss()
     }
 }

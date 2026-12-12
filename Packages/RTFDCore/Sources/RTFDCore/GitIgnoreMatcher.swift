@@ -1,6 +1,7 @@
 import Foundation
 
 /// Evaluates `.gitignore` rules relative to the directory containing each `.gitignore` file.
+/// Pre-encodes rule patterns as UTF-8 bytes at parse time to avoid per-file heap allocations during tree scans.
 public struct GitIgnoreMatcher: Sendable {
     public struct Rule: Sendable, Hashable {
         public let pattern: String
@@ -8,6 +9,8 @@ public struct GitIgnoreMatcher: Sendable {
         public let isNegated: Bool
         public let isDirectoryOnly: Bool
         public let isAnchored: Bool
+
+        fileprivate let patternBytes: [UInt8]
 
         public init(
             pattern: String,
@@ -21,6 +24,7 @@ public struct GitIgnoreMatcher: Sendable {
             self.isNegated = isNegated
             self.isDirectoryOnly = isDirectoryOnly
             self.isAnchored = isAnchored
+            self.patternBytes = Array(pattern.utf8)
         }
     }
 
@@ -37,14 +41,11 @@ public struct GitIgnoreMatcher: Sendable {
 
         for rawLine in contents.split(whereSeparator: \.isNewline) {
             var line = String(rawLine)
-            // Strip trailing unescaped spaces
             while line.hasSuffix(" ") && !line.hasSuffix("\\ ") {
                 line.removeLast()
             }
-            if line.isEmpty { continue }
+            if line.isEmpty || line.hasPrefix("#") { continue }
 
-            // Comment lines start with unescaped #
-            if line.hasPrefix("#") { continue }
             if line.hasPrefix("\\#") || line.hasPrefix("\\!") {
                 line.removeFirst()
             }
@@ -93,6 +94,7 @@ public struct GitIgnoreMatcher: Sendable {
 
     /// Returns `true` if `relativePath` (relative to project root, e.g. `"docs/build/out.md"`) is ignored.
     public func isIgnored(relativePath: String, isDirectory: Bool) -> Bool {
+        guard !rules.isEmpty else { return false }
         let normalizedPath = Self.normalizeRelativePath(relativePath)
         guard !normalizedPath.isEmpty else { return false }
 
@@ -113,49 +115,70 @@ public struct GitIgnoreMatcher: Sendable {
         return ignored
     }
 
-    private static func relativePath(_ fullPath: String, within base: String) -> String? {
-        if base.isEmpty { return fullPath }
+    private static func relativePath(_ fullPath: String, within base: String) -> Substring? {
+        if base.isEmpty { return fullPath[...] }
         if fullPath == base { return "" }
-        let prefix = base + "/"
-        guard fullPath.hasPrefix(prefix) else { return nil }
-        return String(fullPath.dropFirst(prefix.count))
+        guard fullPath.count > base.count,
+              fullPath.hasPrefix(base),
+              fullPath[fullPath.index(fullPath.startIndex, offsetBy: base.count)] == "/"
+        else { return nil }
+        let start = fullPath.index(fullPath.startIndex, offsetBy: base.count + 1)
+        return fullPath[start...]
     }
 
-    private static func matches(rule: Rule, pathWithinBase: String) -> Bool {
+    private static func matches(rule: Rule, pathWithinBase: Substring) -> Bool {
         guard !pathWithinBase.isEmpty else { return false }
 
         if rule.isAnchored {
-            return globMatch(pattern: rule.pattern, text: pathWithinBase)
+            return globMatchBytes(pattern: rule.patternBytes, text: pathWithinBase.utf8)
         } else {
-            let basename = (pathWithinBase as NSString).lastPathComponent
-            if globMatch(pattern: rule.pattern, text: basename) {
+            let basename: Substring
+            if let lastSlash = pathWithinBase.lastIndex(of: "/") {
+                basename = pathWithinBase[pathWithinBase.index(after: lastSlash)...]
+            } else {
+                basename = pathWithinBase
+            }
+            if globMatchBytes(pattern: rule.patternBytes, text: basename.utf8) {
                 return true
             }
-            return globMatch(pattern: rule.pattern, text: pathWithinBase)
+            return globMatchBytes(pattern: rule.patternBytes, text: pathWithinBase.utf8)
         }
     }
 
-    /// Lightweight glob matcher supporting `*`, `?`, and `**` without regex compilation overhead.
+    /// Zero-allocation UTF-8 glob matcher supporting `*`, `?`, and `**`.
     static func globMatch(pattern: String, text: String) -> Bool {
-        let p = Array(pattern)
-        let t = Array(text)
-        return matchSegments(p: p, pi: 0, t: t, ti: 0)
+        globMatchBytes(pattern: Array(pattern.utf8), text: text.utf8)
     }
 
-    private static func matchSegments(p: [Character], pi: Int, t: [Character], ti: Int) -> Bool {
+    private static func globMatchBytes(pattern p: [UInt8], text: Substring.UTF8View) -> Bool {
+        matchSegments(p: p, pi: 0, t: text, ti: text.startIndex)
+    }
+
+    private static func globMatchBytes(pattern p: [UInt8], text: String.UTF8View) -> Bool {
+        matchSegments(p: p, pi: 0, t: text, ti: text.startIndex)
+    }
+
+    private static let starByte: UInt8 = 42       // '*'
+    private static let questionByte: UInt8 = 63   // '?'
+    private static let slashByte: UInt8 = 47      // '/'
+
+    private static func matchSegments<C: BidirectionalCollection>(
+        p: [UInt8],
+        pi: Int,
+        t: C,
+        ti: C.Index
+    ) -> Bool where C.Element == UInt8 {
         var pi = pi
         var ti = ti
 
         while pi < p.count {
-            if pi + 1 < p.count && p[pi] == "*" && p[pi + 1] == "*" {
-                // Consume consecutive '*'
+            if pi + 1 < p.count && p[pi] == starByte && p[pi + 1] == starByte {
                 var nextPi = pi + 2
-                let consumeSlash = nextPi < p.count && p[nextPi] == "/"
+                let consumeSlash = nextPi < p.count && p[nextPi] == slashByte
                 if consumeSlash {
                     nextPi += 1
                 }
 
-                // `**/` matches zero or more path segments; trailing `**` matches everything
                 if nextPi == p.count {
                     return true
                 }
@@ -164,51 +187,58 @@ public struct GitIgnoreMatcher: Sendable {
                     return true
                 }
                 var scan = ti
-                while scan < t.count {
-                    if !consumeSlash || t[scan] == "/" {
-                        let nextTi = consumeSlash ? scan + 1 : scan + 1
+                while scan < t.endIndex {
+                    let nextTi = t.index(after: scan)
+                    if !consumeSlash || t[scan] == slashByte {
                         if matchSegments(p: p, pi: nextPi, t: t, ti: nextTi) {
                             return true
                         }
                     }
-                    scan += 1
+                    scan = nextTi
                 }
                 return false
             }
 
-            if p[pi] == "*" {
-                // Single `*` matches zero or more non-slash characters
+            if p[pi] == starByte {
                 let nextPi = pi + 1
                 var scan = ti
                 while true {
                     if matchSegments(p: p, pi: nextPi, t: t, ti: scan) {
                         return true
                     }
-                    if scan >= t.count || t[scan] == "/" {
+                    if scan == t.endIndex || t[scan] == slashByte {
                         return false
                     }
-                    scan += 1
+                    scan = t.index(after: scan)
                 }
             }
 
-            guard ti < t.count else { return false }
+            guard ti < t.endIndex else { return false }
 
-            if p[pi] == "?" {
-                guard t[ti] != "/" else { return false }
+            if p[pi] == questionByte {
+                guard t[ti] != slashByte else { return false }
                 pi += 1
-                ti += 1
+                ti = t.index(after: ti)
             } else if p[pi] == t[ti] {
                 pi += 1
-                ti += 1
+                ti = t.index(after: ti)
             } else {
                 return false
             }
         }
 
-        return ti == t.count
+        return ti == t.endIndex
     }
 
     static func normalizeRelativePath(_ path: String) -> String {
-        path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var start = path.startIndex
+        var end = path.endIndex
+        while start < end && path[start] == "/" {
+            start = path.index(after: start)
+        }
+        while end > start && path[path.index(before: end)] == "/" {
+            end = path.index(before: end)
+        }
+        return start == path.startIndex && end == path.endIndex ? path : String(path[start..<end])
     }
 }

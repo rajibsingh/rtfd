@@ -43,4 +43,31 @@ struct Phase6PerformanceTests {
         // Scanning 50 docs while pruning node_modules should complete well under 1 second
         #expect(elapsed < .seconds(1))
     }
+
+    @Test("RelativePathUtilities validates names, builds ancestor paths, and rebases prefixes cleanly")
+    func relativePathUtilities() {
+        #expect(RelativePathUtilities.isValidEntryName("ARCHITECTURE.md"))
+        #expect(!RelativePathUtilities.isValidEntryName(""))
+        #expect(!RelativePathUtilities.isValidEntryName(".."))
+        #expect(!RelativePathUtilities.isValidEntryName("a/b.md"))
+        #expect(!RelativePathUtilities.isValidEntryName("a:b.md"))
+
+        #expect(RelativePathUtilities.ancestorPaths(of: "README.md") == [])
+        #expect(RelativePathUtilities.ancestorPaths(of: "doc/guides/deep/setup.md") == [
+            "doc",
+            "doc/guides",
+            "doc/guides/deep"
+        ])
+
+        #expect(
+            RelativePathUtilities.rebase("doc/old/guide.md", oldPrefix: "doc/old", newPrefix: "doc/new", isDirectory: true)
+            == "doc/new/guide.md"
+        )
+        #expect(
+            RelativePathUtilities.rebase("doc/old-other/guide.md", oldPrefix: "doc/old", newPrefix: "doc/new", isDirectory: true)
+            == "doc/old-other/guide.md"
+        )
+        #expect(RelativePathUtilities.basename(of: "doc/guides/setup.md") == "setup.md")
+        #expect(RelativePathUtilities.basename(of: "README.md") == "README.md")
+    }
 }

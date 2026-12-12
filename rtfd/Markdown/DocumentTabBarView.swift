@@ -13,7 +13,7 @@ struct DocumentTabBarView: View {
                         tab: tab,
                         subtitle: session.disambiguatingSubtitle(for: tab),
                         isActive: session.activeTabID == tab.id,
-                        buffer: store.buffers[tab.id],
+                        buffer: store.syncController.buffers[tab.id],
                         onSelect: { store.selectTab(id: tab.id) },
                         onClose: { store.closeTab(id: tab.id) },
                         onCloseOthers: {

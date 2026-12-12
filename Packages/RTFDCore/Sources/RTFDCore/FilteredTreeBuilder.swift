@@ -80,13 +80,13 @@ public struct FilteredTreeBuilder: Sendable {
         pinnedEmptyFolders: Set<String>
     ) throws -> [ExplorerNode] {
         let fm = FileManager.default
-        let resourceKeys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey]
+        let resourceKeys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
         let entries: [URL]
         do {
             entries = try fm.contentsOfDirectory(
                 at: directoryURL,
                 includingPropertiesForKeys: Array(resourceKeys),
-                options: []
+                options: [.skipsHiddenFiles]
             )
         } catch {
             // Propagate errors reading the project root itself, but skip unreadable nested folders
@@ -101,7 +101,6 @@ public struct FilteredTreeBuilder: Sendable {
 
         for entryURL in entries {
             let name = entryURL.lastPathComponent
-            // Always skip hidden files/folders (including .git, .build, .venv, .DS_Store)
             if name.hasPrefix(".") { continue }
 
             let values = try? entryURL.resourceValues(forKeys: resourceKeys)

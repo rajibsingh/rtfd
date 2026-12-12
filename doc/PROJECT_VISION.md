@@ -99,3 +99,7 @@ The full step-by-step engineering plan and verification checklists are maintaine
 4. **Phase 4 — Offline-First Formatted Viewer (`WKWebView`)**: Bundle local GFM/frontmatter, syntax highlighting, KaTeX, and Mermaid assets served via custom `WKURLSchemeHandler` + strict CSP (`https:` images allowed), reuse a single `WKWebView` across tabs, route local/external links, and wire up `Cmd+F` search.
 5. **Phase 5 — Live FS Watching, Auto-Save & Agentic Conflict Safety**: Add `FSEvents` live Explorer/file monitoring and `DocumentSyncEngine` (snapshot-verified debounced auto-save, seamless clean auto-reload, and dirty-buffer conflict prompts).
 6. **Phase 6 — Polish, Profiling & App Store Readiness**: Profile startup/CPU/memory in Instruments, polish HIG edge cases, bundle library attributions, and validate App Sandbox archive for the Mac App Store.
+
+
+## Feature Wishlist
+1. Right clicking on a markdown document in preview in the doc pane, context menu gives an option to "edit here" which will toggle the window to raw text mode and put cursor where the user clicked in the document.

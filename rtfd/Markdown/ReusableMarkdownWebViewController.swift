@@ -5,7 +5,8 @@ import RTFDCore
 import WebKit
 
 /// Owns a single reusable `WKWebView` instance per window for all formatted Markdown tabs.
-/// Reusing one WebView keeps memory and CPU low while avoiding re-parsing bundled JS libraries on tab switch.
+/// Defers loading the shell HTML until the first formatted render so empty or raw-text-only launches
+/// avoid spinning up WebKit helper processes unnecessarily.
 @MainActor
 @Observable
 final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
@@ -28,6 +29,7 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     private let schemeHandler: RTFDAssetSchemeHandler
 
+    private var hasRequestedShellLoad = false
     private var isShellLoaded = false
     private var pendingRender: PendingRender?
     private var lastRenderedKey: RenderKey?
@@ -59,11 +61,11 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         configuration.userContentController.add(proxy, name: "rtfdLink")
         configuration.userContentController.add(proxy, name: "rtfdScroll")
         webView.navigationDelegate = self
-
-        loadShellPage()
     }
 
-    private func loadShellPage() {
+    private func ensureShellLoaded() {
+        guard !hasRequestedShellLoad else { return }
+        hasRequestedShellLoad = true
         guard let shellURL = URL(string: "\(RTFDAssetSchemeHandler.scheme)://bundle/index.html") else { return }
         webView.load(URLRequest(url: shellURL))
     }
@@ -75,16 +77,19 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         projectRootURL: URL?,
         isDarkMode: Bool
     ) {
+        ensureShellLoaded()
+
         schemeHandler.activeProjectRootURL = projectRootURL
+        schemeHandler.activeDocumentRelativePath = documentRelativePath
         currentTabID = tabID
         currentDocumentRelativePath = documentRelativePath
 
         let fragment = pendingFragmentByTab.removeValue(forKey: tabID)
-        let markdownData = Data(markdown.utf8)
+        let (byteCount, digest) = Self.hashUTF8(markdown)
         let key = RenderKey(
             tabID: tabID,
-            markdownByteCount: markdownData.count,
-            markdownDigest: SHA256.hash(data: markdownData),
+            markdownByteCount: byteCount,
+            markdownDigest: digest,
             documentRelativePath: documentRelativePath,
             projectRootPath: projectRootURL?.standardizedFileURL.path ?? "",
             isDarkMode: isDarkMode,
@@ -114,8 +119,7 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
     // MARK: - Find in Formatted View
 
     func find(_ query: String, backwards: Bool = false) {
-        let trimmed = query
-        guard !trimmed.isEmpty else {
+        guard !query.isEmpty else {
             lastFindMatched = nil
             clearFindSelection()
             return
@@ -126,7 +130,7 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         config.caseSensitive = false
         config.wraps = true
 
-        webView.find(trimmed, configuration: config) { [weak self] result in
+        webView.find(query, configuration: config) { [weak self] result in
             Task { @MainActor in
                 self?.lastFindMatched = result.matchFound
             }
@@ -140,12 +144,22 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
 
     // MARK: - Private Rendering
 
+    private static func hashUTF8(_ text: String) -> (byteCount: Int, digest: SHA256.Digest) {
+        var copy = text
+        var byteCount = 0
+        var hasher = SHA256()
+        copy.withUTF8 { buffer in
+            byteCount = buffer.count
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+        }
+        return (byteCount, hasher.finalize())
+    }
+
     private func executeRender(_ request: PendingRender) {
         lastRenderedKey = request.key
         pendingRender = nil
 
         let parsed = MarkdownFrontmatterParser.parse(request.markdown)
-        let docDir = (request.key.documentRelativePath as NSString).deletingLastPathComponent
         let frontmatterDicts: [[String: String]] = parsed.frontmatter.map {
             ["key": $0.key, "value": $0.value]
         }
@@ -153,7 +167,6 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         var payload: [String: Any] = [
             "markdown": parsed.body,
             "frontmatter": frontmatterDicts,
-            "documentRelativeDir": docDir,
             "isDarkMode": request.key.isDarkMode,
             "scrollY": request.scrollY
         ]
@@ -188,13 +201,11 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
             return
         }
 
-        // Allow loading the local shell page itself
         if url.scheme == RTFDAssetSchemeHandler.scheme && url.host == "bundle" && url.path == "/index.html" {
             decisionHandler(.allow)
             return
         }
 
-        // Hand off external links to the default macOS browser
         if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" || scheme == "mailto" {
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)

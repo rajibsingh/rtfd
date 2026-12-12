@@ -5,9 +5,18 @@ import WebKit
 /// Hosts the single reusable `WKWebView` for formatted Markdown viewing,
 /// along with a lightweight native macOS find bar overlay triggered by `Cmd+F`.
 struct MarkdownFormattedView: View {
+    private struct RenderTrigger: Equatable {
+        let tabID: UUID
+        let externalRevision: Int
+        let textLength: Int
+        let documentRelativePath: String
+        let isDarkMode: Bool
+    }
+
     let controller: ReusableMarkdownWebViewController
     let tabID: UUID
     let markdown: String
+    let externalRevision: Int
     let documentRelativePath: String
     let projectRootURL: URL?
     let findTriggerNonce: Int
@@ -18,6 +27,16 @@ struct MarkdownFormattedView: View {
     @State private var findQuery = ""
     @State private var lastHandledFindNonce = 0
     @FocusState private var isFindFieldFocused: Bool
+
+    private var renderTrigger: RenderTrigger {
+        RenderTrigger(
+            tabID: tabID,
+            externalRevision: externalRevision,
+            textLength: markdown.utf8.count,
+            documentRelativePath: documentRelativePath,
+            isDarkMode: colorScheme == .dark
+        )
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -42,20 +61,11 @@ struct MarkdownFormattedView: View {
             lastHandledFindNonce = findTriggerNonce
             renderCurrentDocument()
         }
-        .onChange(of: tabID) { _, _ in
+        .onChange(of: renderTrigger) { oldValue, newValue in
             renderCurrentDocument()
-            if isFindBarVisible && !findQuery.isEmpty {
+            if oldValue.tabID != newValue.tabID && isFindBarVisible && !findQuery.isEmpty {
                 controller.find(findQuery, backwards: false)
             }
-        }
-        .onChange(of: markdown) { _, _ in
-            renderCurrentDocument()
-        }
-        .onChange(of: documentRelativePath) { _, _ in
-            renderCurrentDocument()
-        }
-        .onChange(of: colorScheme) { _, _ in
-            renderCurrentDocument()
         }
         .onChange(of: findTriggerNonce) { _, newValue in
             guard newValue != lastHandledFindNonce else { return }
@@ -134,6 +144,7 @@ private struct FormattedFindBarView: View {
             }
             .buttonStyle(.borderless)
             .disabled(query.isEmpty)
+            .accessibilityLabel("Previous Match")
             .help("Previous Match")
 
             Button(action: onFindNext) {
@@ -142,6 +153,7 @@ private struct FormattedFindBarView: View {
             }
             .buttonStyle(.borderless)
             .disabled(query.isEmpty)
+            .accessibilityLabel("Next Match")
             .help("Next Match")
 
             Button(action: onClose) {
@@ -150,6 +162,7 @@ private struct FormattedFindBarView: View {
             }
             .buttonStyle(.borderless)
             .keyboardShortcut(.escape, modifiers: [])
+            .accessibilityLabel("Close Find Bar")
             .help("Close Find Bar (Esc)")
         }
         .padding(.horizontal, 10)

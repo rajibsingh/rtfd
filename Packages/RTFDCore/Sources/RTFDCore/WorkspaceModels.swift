@@ -106,26 +106,24 @@ public struct TabSession: Codable, Hashable, Sendable {
         newRelativePath: String,
         isDirectory: Bool
     ) {
-        let oldPrefix = oldRelativePath + "/"
         for index in openTabs.indices {
-            let current = openTabs[index].relativePath
-            if current == oldRelativePath {
-                openTabs[index].relativePath = newRelativePath
-            } else if isDirectory && current.hasPrefix(oldPrefix) {
-                let suffix = current.dropFirst(oldPrefix.count)
-                openTabs[index].relativePath = "\(newRelativePath)/\(suffix)"
-            }
+            openTabs[index].relativePath = RelativePathUtilities.rebase(
+                openTabs[index].relativePath,
+                oldPrefix: oldRelativePath,
+                newPrefix: newRelativePath,
+                isDirectory: isDirectory
+            )
         }
     }
 
     /// Closes open tabs matching a deleted file or residing under a deleted directory.
     public mutating func closeTabs(matching relativePath: String, isDirectory: Bool) {
-        let dirPrefix = relativePath + "/"
         let idsToClose = openTabs.compactMap { tab -> UUID? in
-            if tab.relativePath == relativePath || (isDirectory && tab.relativePath.hasPrefix(dirPrefix)) {
-                return tab.id
-            }
-            return nil
+            RelativePathUtilities.matchesOrIsDescendant(
+                tab.relativePath,
+                of: relativePath,
+                isDirectory: isDirectory
+            ) ? tab.id : nil
         }
         for id in idsToClose {
             closeTab(id: id)

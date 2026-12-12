@@ -175,6 +175,33 @@ Keeping pure logic (`RTFDCore`) in a local Swift Package allows fast headless un
 
 ---
 
+## Post-v1 Code Review & Refactoring Pass *(Completed)*
+
+A post-v1 code review evaluated the codebase (~4,415 LOC) for **modularity**, **code duplication**, and **memory/CPU efficiency**. All findings below were implemented and verified:
+
+### Findings & Actions
+
+#### 1. Modularity
+- [x] **Split `WorkspaceStore` (1,095 lines → 630 lines) into focused collaborators**: Extracted `DocumentSyncController` (buffers, lazy loading, off-main-actor auto-save & external-change checks, clean-buffer eviction, conflict resolution) and `ProjectExplorerController` (filtered tree state, `FSEvents` watcher, debounced tree refresh, Explorer file/folder CRUD), reducing `WorkspaceStore` to a lean top-level coordinator for projects, bookmarks, persistence, and `TabSession`s.
+- [x] **Extracted `NameEntrySheet` out of `ExplorerPaneView.swift`** into a standalone reusable view component (`rtfd/Explorer/NameEntrySheet.swift`).
+
+#### 2. Eliminating Code Duplication
+- [x] **Unified relative path resolution in Swift**: Removed duplicated `resolveProjectRelativePath` from `renderer.js`; local Markdown image paths are resolved inside `RTFDAssetSchemeHandler` using `RTFDCore`'s tested `MarkdownPathResolver`.
+- [x] **Centralized path-rebasing, ancestor-path, and filename-validation helpers** in `RTFDCore` (`RelativePathUtilities`), eliminating duplication between `TabSession` and Explorer folder state.
+- [x] **Deduplicated `WorkspaceStore` boilerplate**: Extracted `presentFolderPicker(title:prompt:)`, `mutateActiveSession(_:)`, and `ensureSupportedExtension(for:)`.
+- [x] **Deduplicated HTTP response creation** in `RTFDAssetSchemeHandler`.
+
+#### 3. Minimizing Memory & CPU Usage
+- [x] **Lazy-loaded `mermaid.min.js` (2.57 MB) & deferred `WKWebView` shell boot**: Removed eager `<script>` loading of `mermaid.min.js` from `index.html` and injected it dynamically only when a document contains Mermaid blocks; deferred loading `index.html` in `ReusableMarkdownWebViewController` until the first formatted view renders.
+- [x] **Moved `FSEvents` external-change hashing & auto-save disk checks off `@MainActor`**: Fast-path stat check skips unaffected open tabs on structural repo events and performs file reads + SHA-256 verification asynchronously off the main actor.
+- [x] **Evicted clean `DocumentBuffer`s for inactive projects**: Releases clean in-memory document text when switching projects (retaining dirty/conflicted buffers) so memory stays bounded across multi-project sessions.
+- [x] **Optimized `renderer.js` hot paths**: Configured `marked.Renderer` once, added O(1) early return and chunked array joins to `extractMathExpressions`, and skipped CPU-heavy `hljs.highlightAuto` on unlabeled fenced code blocks.
+- [x] **Coalesced `MarkdownFormattedView` renders & zero-copy SHA-256**: Consolidated `.onChange` modifiers into a single `RenderTrigger` and hashed UTF-8 bytes in place without allocating a `Data(markdown.utf8)` copy.
+- [x] **Eliminated per-rule/per-file allocations in `GitIgnoreMatcher` & `FilteredTreeBuilder`**: Pre-stored UTF-8 pattern bytes on `GitIgnoreMatcher.Rule`, sliced basenames in pure Swift (no `NSString` bridge), and passed `.skipsHiddenFiles` to `contentsOfDirectory`.
+- [x] **Kept `projects` sorted in-place** on load/add/relink instead of re-sorting on every SwiftUI body read.
+
+---
+
 ## Post-v1 Roadmap (Reference)
 
 - **v2 — PDF Support**: Register `.pdf` in `DocumentFormat`, add `PDFKit` viewer (`PDFView` / `PDFDocument`) with zooming, text selection, native search, and highlights/notes/bookmarks saved directly into the `.pdf` file via `PDFAnnotation` / `PDFOutline` (sharing `DocumentSyncEngine`'s pre-write safety check).
