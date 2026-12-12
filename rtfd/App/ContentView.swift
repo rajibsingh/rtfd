@@ -47,17 +47,10 @@ private struct DocumentDetailPaneView: View {
                 Text("Add a project in the explorer to view and edit Markdown documentation.")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let activeTab = store.activeTab {
-            VStack(spacing: 8) {
-                Text(activeTab.title)
-                    .font(.title2.weight(.semibold))
-                Text(activeTab.relativePath)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(activeTab.viewMode == .formatted ? "Formatted View (Phase 4)" : "Raw Text Editor (Phase 3)")
-                    .font(.subheadline)
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 4)
+        } else if let session = store.activeSession, !session.openTabs.isEmpty, let activeTab = session.activeTab {
+            VStack(spacing: 0) {
+                DocumentTabBarView(store: store, session: session)
+                ActiveDocumentContentView(store: store, tab: activeTab)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -68,5 +61,97 @@ private struct DocumentDetailPaneView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+private struct ActiveDocumentContentView: View {
+    let store: WorkspaceStore
+    let tab: DocumentTab
+
+    private var buffer: DocumentBuffer? {
+        store.buffers[tab.id]
+    }
+
+    var body: some View {
+        Group {
+            if let buffer, buffer.isLoaded {
+                if let loadError = buffer.loadError {
+                    ContentUnavailableView {
+                        Label("Unable to Open Document", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(loadError)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    switch tab.viewMode {
+                    case .rawText:
+                        MarkdownTextEditorView(
+                            tabID: tab.id,
+                            text: buffer.text,
+                            externalRevision: buffer.externalRevision,
+                            findTriggerNonce: store.findTriggerNonce,
+                            onTextChange: { newText in
+                                store.updateBufferText(newText, for: tab.id)
+                            }
+                        )
+                    case .formatted:
+                        FormattedPreviewPlaceholderView(
+                            text: buffer.text,
+                            onSwitchToSource: { store.toggleSourceView() }
+                        )
+                    }
+                }
+            } else {
+                ProgressView("Loading \(tab.title)…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onAppear {
+            store.ensureActiveTabBufferLoaded()
+        }
+        .onChange(of: tab.id) { _, _ in
+            store.ensureActiveTabBufferLoaded()
+        }
+    }
+}
+
+/// Interim read-only preview used until Phase 4 replaces it with the bundled offline `WKWebView` renderer.
+private struct FormattedPreviewPlaceholderView: View {
+    let text: String
+    let onSwitchToSource: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(.secondary)
+                    Text("Basic preview — full GFM, Mermaid, KaTeX & syntax-highlighted renderer arrives in Phase 4.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Edit Raw Text (⌘/)", action: onSwitchToSource)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+
+                if let rendered = try? AttributedString(
+                    markdown: text,
+                    options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+                ) {
+                    Text(rendered)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(text)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(24)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
     }
 }

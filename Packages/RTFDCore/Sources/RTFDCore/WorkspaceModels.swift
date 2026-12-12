@@ -131,4 +131,32 @@ public struct TabSession: Codable, Hashable, Sendable {
             closeTab(id: id)
         }
     }
+
+    /// Selects the previous tab in the session (wrapping around if at the beginning).
+    public mutating func selectPreviousTab() {
+        guard openTabs.count > 1,
+              let activeTabID,
+              let index = openTabs.firstIndex(where: { $0.id == activeTabID })
+        else { return }
+        let prevIndex = (index - 1 + openTabs.count) % openTabs.count
+        self.activeTabID = openTabs[prevIndex].id
+    }
+
+    /// Selects the next tab in the session (wrapping around if at the end).
+    public mutating func selectNextTab() {
+        guard openTabs.count > 1,
+              let activeTabID,
+              let index = openTabs.firstIndex(where: { $0.id == activeTabID })
+        else { return }
+        let nextIndex = (index + 1) % openTabs.count
+        self.activeTabID = openTabs[nextIndex].id
+    }
+
+    /// Returns an optional disambiguating parent folder label for tabs that share the same filename.
+    public func disambiguatingSubtitle(for tab: DocumentTab) -> String? {
+        let duplicates = openTabs.filter { $0.title == tab.title }
+        guard duplicates.count > 1 else { return nil }
+        let parent = (tab.relativePath as NSString).deletingLastPathComponent
+        return parent.isEmpty ? "/" : parent
+    }
 }

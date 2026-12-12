@@ -27,9 +27,16 @@ final class WorkspaceStore {
     /// Newly created empty folders pinned visible for the current session only.
     var sessionPinnedEmptyFolders: [UUID: Set<String>] = [:]
 
+    /// Lazily loaded document buffers keyed by `DocumentTab.id`.
+    var buffers: [UUID: DocumentBuffer] = [:]
+
+    /// Incremented to trigger the active viewer/editor find bar (`Cmd+F`).
+    var findTriggerNonce: Int = 0
+
     var userErrorMessage: String?
 
     private var treeScanTask: Task<Void, Never>?
+    private var bufferLoadTasks: [UUID: Task<Void, Never>] = [:]
 
     init(
         formatRegistry: DocumentFormatRegistry = .v1Default,
@@ -102,6 +109,20 @@ final class WorkspaceStore {
         activeTab != nil
     }
 
+    var canCloseActiveTab: Bool {
+        activeTab != nil
+    }
+
+    var activeBuffer: DocumentBuffer? {
+        guard let activeTab else { return nil }
+        return buffers[activeTab.id]
+    }
+
+    var activeDocumentURL: URL? {
+        guard let activeProjectURL, let activeTab else { return nil }
+        return activeProjectURL.appendingPathComponent(activeTab.relativePath)
+    }
+
     // MARK: - Persistence & Restoration
 
     private func loadPersistedWorkspace() {
@@ -150,6 +171,7 @@ final class WorkspaceStore {
             }
 
             refreshActiveProjectTree()
+            ensureActiveTabBufferLoaded()
         } catch {
             userErrorMessage = "Failed to load saved workspace: \(error.localizedDescription)"
         }
@@ -269,15 +291,22 @@ final class WorkspaceStore {
         if activeProjectID == id {
             return
         }
+        saveActiveTabIfDirty()
         activeProjectID = id
         if sessions[id] == nil {
             sessions[id] = TabSession()
         }
         persistWorkspace()
         refreshActiveProjectTree()
+        ensureActiveTabBufferLoaded()
     }
 
     func removeProject(id: UUID) {
+        if let session = sessions[id] {
+            for tab in session.openTabs {
+                discardBuffer(for: tab.id)
+            }
+        }
         bookmarkManager.stopAccessing(projectID: id)
         projects.removeAll { $0.id == id }
         sessions.removeValue(forKey: id)
@@ -292,6 +321,7 @@ final class WorkspaceStore {
 
         persistWorkspace()
         refreshActiveProjectTree()
+        ensureActiveTabBufferLoaded()
     }
 
     // MARK: - Tree Scanning & Expansion
@@ -389,10 +419,12 @@ final class WorkspaceStore {
         defaultViewMode: DocumentViewMode = .formatted
     ) {
         guard let activeProjectID else { return }
+        saveActiveTabIfDirty()
         var session = sessions[activeProjectID] ?? TabSession()
         session.openOrFocus(relativePath: relativePath, defaultViewMode: defaultViewMode)
         sessions[activeProjectID] = session
         persistWorkspace()
+        ensureActiveTabBufferLoaded()
     }
 
     func selectTab(id: UUID) {
@@ -400,27 +432,165 @@ final class WorkspaceStore {
               var session = sessions[activeProjectID],
               session.openTabs.contains(where: { $0.id == id })
         else { return }
+        if session.activeTabID == id { return }
+        saveActiveTabIfDirty()
         session.activeTabID = id
         sessions[activeProjectID] = session
         persistWorkspace()
+        ensureActiveTabBufferLoaded()
+    }
+
+    func selectPreviousTab() {
+        guard let activeProjectID, var session = sessions[activeProjectID] else { return }
+        saveActiveTabIfDirty()
+        session.selectPreviousTab()
+        sessions[activeProjectID] = session
+        persistWorkspace()
+        ensureActiveTabBufferLoaded()
+    }
+
+    func selectNextTab() {
+        guard let activeProjectID, var session = sessions[activeProjectID] else { return }
+        saveActiveTabIfDirty()
+        session.selectNextTab()
+        sessions[activeProjectID] = session
+        persistWorkspace()
+        ensureActiveTabBufferLoaded()
     }
 
     func closeTab(id: UUID) {
         guard let activeProjectID,
               var session = sessions[activeProjectID]
         else { return }
+        if let tab = session.openTabs.first(where: { $0.id == id }) {
+            saveTabIfDirty(tab: tab, in: activeProjectID)
+        }
+        discardBuffer(for: id)
         session.closeTab(id: id)
         sessions[activeProjectID] = session
         persistWorkspace()
+        ensureActiveTabBufferLoaded()
+    }
+
+    func closeActiveTab() {
+        guard let activeTab else { return }
+        closeTab(id: activeTab.id)
     }
 
     func toggleSourceView() {
         guard let activeProjectID,
               var session = sessions[activeProjectID]
         else { return }
+        saveActiveTabIfDirty()
         session.toggleActiveTabViewMode()
         sessions[activeProjectID] = session
         persistWorkspace()
+    }
+
+    func triggerFindInActiveDocument() {
+        guard activeTab != nil else { return }
+        findTriggerNonce += 1
+    }
+
+    // MARK: - Document Buffer Loading, Editing & Saving
+
+    func ensureActiveTabBufferLoaded() {
+        guard let projectID = activeProjectID,
+              let rootURL = resolvedProjectURLs[projectID],
+              let tab = activeTab
+        else { return }
+
+        if let existing = buffers[tab.id], existing.isLoaded {
+            return
+        }
+        if bufferLoadTasks[tab.id] != nil {
+            return
+        }
+
+        let fileURL = rootURL.appendingPathComponent(tab.relativePath)
+        let tabID = tab.id
+        buffers[tabID] = DocumentBuffer(isLoaded: false)
+
+        bufferLoadTasks[tabID] = Task { [weak self] in
+            let result: Result<String, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let data = try Data(contentsOf: fileURL)
+                    guard let text = String(data: data, encoding: .utf8) else {
+                        throw CocoaError(.fileReadInapplicableStringEncoding)
+                    }
+                    return .success(text)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            guard let self else { return }
+            self.bufferLoadTasks.removeValue(forKey: tabID)
+            guard !Task.isCancelled else { return }
+
+            switch result {
+            case .success(let text):
+                let nextRev = (self.buffers[tabID]?.externalRevision ?? 0) + 1
+                self.buffers[tabID] = DocumentBuffer(
+                    text: text,
+                    isDirty: false,
+                    isLoaded: true,
+                    loadError: nil,
+                    externalRevision: nextRev,
+                    hasConflict: false
+                )
+            case .failure(let error):
+                self.buffers[tabID] = DocumentBuffer(
+                    text: "",
+                    isDirty: false,
+                    isLoaded: true,
+                    loadError: "Could not read \"\(tab.title)\": \(error.localizedDescription)",
+                    externalRevision: 0,
+                    hasConflict: false
+                )
+            }
+        }
+    }
+
+    func updateBufferText(_ newText: String, for tabID: UUID) {
+        guard var buffer = buffers[tabID], buffer.isLoaded else { return }
+        guard buffer.text != newText else { return }
+        buffer.text = newText
+        buffer.isDirty = true
+        buffers[tabID] = buffer
+    }
+
+    func saveActiveTabIfDirty() {
+        guard let activeProjectID, let activeTab else { return }
+        saveTabIfDirty(tab: activeTab, in: activeProjectID)
+    }
+
+    func saveActiveTabNow() {
+        saveActiveTabIfDirty()
+    }
+
+    private func saveTabIfDirty(tab: DocumentTab, in projectID: UUID) {
+        guard var buffer = buffers[tab.id],
+              buffer.isLoaded,
+              buffer.isDirty,
+              !buffer.hasConflict,
+              let rootURL = resolvedProjectURLs[projectID]
+        else { return }
+
+        let fileURL = rootURL.appendingPathComponent(tab.relativePath)
+        do {
+            try buffer.text.write(to: fileURL, atomically: true, encoding: .utf8)
+            buffer.isDirty = false
+            buffers[tab.id] = buffer
+        } catch {
+            userErrorMessage = "Could not save \"\(tab.title)\": \(error.localizedDescription)"
+        }
+    }
+
+    private func discardBuffer(for tabID: UUID) {
+        bufferLoadTasks[tabID]?.cancel()
+        bufferLoadTasks.removeValue(forKey: tabID)
+        buffers.removeValue(forKey: tabID)
     }
 
     // MARK: - Explorer File & Folder CRUD
@@ -564,12 +734,18 @@ final class WorkspaceStore {
             }
 
             if var session = sessions[activeProjectID] {
+                let removedIDs = Set(session.openTabs.map(\.id))
                 session.closeTabs(matching: node.relativePath, isDirectory: node.isDirectory)
+                let remainingIDs = Set(session.openTabs.map(\.id))
+                for closedID in removedIDs.subtracting(remainingIDs) {
+                    discardBuffer(for: closedID)
+                }
                 sessions[activeProjectID] = session
             }
 
             persistWorkspace()
             refreshActiveProjectTree()
+            ensureActiveTabBufferLoaded()
         } catch {
             userErrorMessage = "Could not move \"\(node.name)\" to Trash: \(error.localizedDescription)"
         }

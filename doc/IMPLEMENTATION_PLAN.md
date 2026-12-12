@@ -86,19 +86,19 @@ Keeping pure logic (`RTFDCore`) in a local Swift Package allows fast headless un
 
 ---
 
-## Phase 3: Per-Project Tab Workspace & Raw Markdown Editor
+## Phase 3: Per-Project Tab Workspace & Raw Markdown Editor *(Completed)*
 
 **Goal**: Full per-project tab management and fast AppKit-backed raw Markdown editing with native find.
 
-- [ ] Implement `TabSession` coordinator per project:
+- [x] Implement `TabSession` coordinator per project:
   - Clicking a file in the Explorer opens a new tab (defaulting to `.formatted` view) or **refocuses the existing tab** if already open in the active project.
   - Switching projects immediately swaps the right pane to that project's `TabSession` and restores previously open tabs on return.
   - Persist open tabs (project-relative paths), active tab ID, and per-tab view mode across app launches; prune missing files cleanly on restore.
   - Standard tab strip UI (title, close button, dirty/conflict indicator, `Cmd+W` to close active tab).
-- [ ] Build `MarkdownTextEditorView` (`NSViewRepresentable` wrapping `NSTextView`):
+- [x] Build `MarkdownTextEditorView` (`NSViewRepresentable` wrapping `NSTextView`):
   - Native macOS text editing, undo/redo, monospace/system editing ergonomics, automatic light/dark mode colors, pane-adaptive wrapping.
   - Native macOS Find Bar (`Cmd+F`) enabled via `usesFindBar = true`.
-- [ ] Connect toolbar toggle and `Cmd+/` shortcut to switch the active Markdown tab between `.formatted` and `.rawText`.
+- [x] Connect toolbar toggle and `Cmd+/` shortcut to switch the active Markdown tab between `.formatted` and `.rawText`.
 
 **Verification**:
 - Open distinct tab sets in two projects, switch back and forth, relaunch app, and verify exact tab and view-mode restoration.

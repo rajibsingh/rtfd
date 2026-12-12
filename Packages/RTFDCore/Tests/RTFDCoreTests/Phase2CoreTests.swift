@@ -156,4 +156,32 @@ struct TabSessionSyncTests {
         #expect(session.openTabs.map(\.id) == [keep.id])
         #expect(session.activeTabID == keep.id)
     }
+
+    @Test("Previous and next tab navigation wraps cleanly around open tabs")
+    func cycleTabs() {
+        var session = TabSession()
+        let a = session.openOrFocus(relativePath: "a.md")
+        let b = session.openOrFocus(relativePath: "b.md")
+        let c = session.openOrFocus(relativePath: "c.md")
+
+        #expect(session.activeTabID == c.id)
+        session.selectNextTab()
+        #expect(session.activeTabID == a.id)
+        session.selectPreviousTab()
+        #expect(session.activeTabID == c.id)
+        session.selectPreviousTab()
+        #expect(session.activeTabID == b.id)
+    }
+
+    @Test("Disambiguating subtitle is provided only when multiple tabs share a filename")
+    func disambiguateDuplicateFilenames() {
+        var session = TabSession()
+        let rootReadme = session.openOrFocus(relativePath: "README.md")
+        let subReadme = session.openOrFocus(relativePath: "Packages/Core/README.md")
+        let unique = session.openOrFocus(relativePath: "doc/VISION.md")
+
+        #expect(session.disambiguatingSubtitle(for: rootReadme) == "/")
+        #expect(session.disambiguatingSubtitle(for: subReadme) == "Packages/Core")
+        #expect(session.disambiguatingSubtitle(for: unique) == nil)
+    }
 }
