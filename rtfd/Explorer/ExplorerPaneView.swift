@@ -70,10 +70,13 @@ struct ExplorerPaneView: View {
             }
         }
         .sheet(item: $namePrompt) { prompt in
-            NameEntrySheet(prompt: prompt) { enteredName in
+            NameEntrySheet(
+                prompt: prompt,
+                creatableFormats: store.formatRegistry.creatableFormats
+            ) { enteredName, formatID in
                 switch prompt.mode {
                 case .newFile(let parentPath):
-                    store.createMarkdownFile(named: enteredName, inParentRelativePath: parentPath)
+                    store.createFile(named: enteredName, formatID: formatID, inParentRelativePath: parentPath)
                 case .newFolder(let parentPath):
                     store.createFolder(named: enteredName, inParentRelativePath: parentPath)
                 case .rename(let node):
@@ -159,7 +162,7 @@ private struct ProjectSectionView: View {
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
             .contextMenu {
                 if projectError == nil {
-                    Button("New Markdown File…") {
+                    Button("New File…") {
                         store.selectProject(id: project.id)
                         onRequestNewFile("")
                     }
@@ -302,7 +305,7 @@ private struct ExplorerNodeRow: View {
             .accessibilityValue(node.isDirectory ? (isExpanded ? "Expanded" : "Collapsed") : (isSelectedFile ? "Open" : ""))
             .contextMenu {
                 if node.isDirectory {
-                    Button("New Markdown File…") {
+                    Button("New File…") {
                         onRequestNewFile(node.relativePath)
                     }
                     Button("New Folder…") {
@@ -322,10 +325,19 @@ private struct ExplorerNodeRow: View {
                     Button("Open") {
                         store.openFile(relativePath: node.relativePath)
                     }
+                    Divider()
+                    Button("New File…") {
+                        let parentDir = (node.relativePath as NSString).deletingLastPathComponent
+                        onRequestNewFile(parentDir)
+                    }
+                    Button("New Folder…") {
+                        let parentDir = (node.relativePath as NSString).deletingLastPathComponent
+                        onRequestNewFolder(parentDir)
+                    }
+                    Divider()
                     Button("Reveal in Finder") {
                         store.revealInFinder(projectID: projectID, relativePath: node.relativePath)
                     }
-                    Divider()
                     Button("Rename…") {
                         onRequestRename(node)
                     }

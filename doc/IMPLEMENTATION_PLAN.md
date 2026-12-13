@@ -1,4 +1,4 @@
-# Implementation Plan (v1 — Markdown Workspace)
+# Implementation Plan (v1 & v1.1 — Markdown Workspace)
 
 This plan translates [PROJECT_VISION.md](PROJECT_VISION.md) and [ARCHITECTURE.md](ARCHITECTURE.md) into phased, testable milestones targeting **macOS 27 (Xcode 27, Swift 6)** with **Mac App Store App Sandbox** support from day one.
 
@@ -8,20 +8,28 @@ This plan translates [PROJECT_VISION.md](PROJECT_VISION.md) and [ARCHITECTURE.md
 
 ```text
 rtfd/
-├── rtfd.xcodeproj                  # macOS SwiftUI app target (App Sandbox enabled)
+├── rtfd.xcodeproj                     # macOS SwiftUI app target (App Sandbox enabled, v1.1.0)
 ├── Packages/
-│   └── RTFDCore/                   # Pure Swift package (models, tree builder, .gitignore, sync engine)
+│   └── RTFDCore/                      # Pure Swift 6 package (34 unit tests across 13 suites)
 │       ├── Package.swift
-│       ├── Sources/RTFDCore/
+│       ├── Sources/RTFDCore/          # DocumentFormat, WorkspaceModels/Persistence, GitIgnoreMatcher,
+│       │                              # FilteredTreeBuilder, RelativePathUtilities, DocumentSyncEngine,
+│       │                              # MarkdownFrontmatterParser, MarkdownPathResolver,
+│       │                              # MarkdownSourceMapper, ViKeyEngine
 │       └── Tests/RTFDCoreTests/
-├── rtfd/                           # macOS App target
-│   ├── App/                        # App entry point, menu commands, single-window scene
-│   ├── Workspace/                  # WorkspaceStore, security-scoped bookmarks, TabSession
-│   ├── Explorer/                   # Alphabetical accordion sidebar, CRUD dialogs, FSEvents watcher
-│   ├── Markdown/                   # NSTextView raw editor, reusable WKWebView renderer, find bar
+├── rtfd/                              # macOS App target
+│   ├── App/                           # RTFDApp, ContentView, WindowDocumentStateBridge,
+│   │                                  # AppPreferences, SettingsView, AcknowledgementsView
+│   ├── Workspace/                     # WorkspaceStore, BookmarkManager, DocumentBuffer, DocumentSyncController
+│   ├── Explorer/                      # ExplorerPaneView, ProjectExplorerController, ProjectFileWatcher, NameEntrySheet
+│   ├── Markdown/                      # MarkdownTextEditorView (RTFDTextView), MarkdownFormattedView,
+│   │                                  # ReusableMarkdownWebViewController (RTFDWebView), RTFDAssetSchemeHandler,
+│   │                                  # DocumentTabBarView, DocumentConflictBannerView
 │   ├── Resources/
-│   │   └── Renderer/               # Bundled local HTML/CSS, Markdown/GFM, syntax highlight, KaTeX, Mermaid
-│   └── rtfd.entitlements           # App Sandbox + user-selected read/write + bookmarks + network.client
+│   │   ├── Assets.xcassets/           # Stacked-books macOS HIG AppIcon (16x16..1024x1024) & AccentColor
+│   │   └── Renderer.bundle/           # Bundled offline HTML/CSS/JS, marked, highlight.js, KaTeX (+fonts),
+│   │                                  # lazy-loaded Mermaid, and LICENSES.md
+│   └── rtfd.entitlements              # App Sandbox + user-selected read/write + bookmarks + network.client
 └── doc/
     ├── PROJECT_VISION.md
     ├── ARCHITECTURE.md
@@ -199,6 +207,38 @@ A post-v1 code review evaluated the codebase (~4,415 LOC) for **modularity**, **
 - [x] **Coalesced `MarkdownFormattedView` renders & zero-copy SHA-256**: Consolidated `.onChange` modifiers into a single `RenderTrigger` and hashed UTF-8 bytes in place without allocating a `Data(markdown.utf8)` copy.
 - [x] **Eliminated per-rule/per-file allocations in `GitIgnoreMatcher` & `FilteredTreeBuilder`**: Pre-stored UTF-8 pattern bytes on `GitIgnoreMatcher.Rule`, sliced basenames in pure Swift (no `NSString` bridge), and passed `.skipsHiddenFiles` to `contentsOfDirectory`.
 - [x] **Kept `projects` sorted in-place** on load/add/relink instead of re-sorting on every SwiftUI body read.
+
+---
+
+## v1.1 Feature Enhancements Plan *(Completed)*
+
+Following the v1 release and code review pass, all four developer-ergonomics features for v1.1 have been implemented and verified:
+
+### Feature A: Explorer "New File…" with Dynamic Filetype Picker
+- [x] Extend `DocumentFormat` in `RTFDCore` with `defaultExtension: String` and `canCreateNew: Bool` (`DocumentFormatRegistry.creatableFormats`).
+- [x] Update `ExplorerPaneView` context menus so **New File…** is available on project roots, folders, and files (creating inside the clicked file's parent folder).
+- [x] Upgrade `NameEntrySheet` to display a format picker (showing Markdown `.md` initially, scaling automatically as new creatable formats are registered) and route creation through `ProjectExplorerController` using the chosen format's extension.
+
+### Feature B: File Menu `Save` (`⌘S`) & `Save As…` (`⇧⌘S`)
+- [x] Keep `File > Save` (`⌘S`) enabled whenever an editable document is active; flush immediately via `DocumentSyncController` and surface a conflict resolution alert (**Reload from Disk** vs. **Keep Local Changes**) if the active file has an unresolved external conflict.
+- [x] Add `File > Save As…` (`⇧⌘S`) presenting `NSSavePanel` seeded with the active document's directory and filename; if saved inside the active project root, open the new file in a tab and refresh the Explorer tree.
+
+### Feature C: "Edit Here" Context Menu in Formatted Preview
+- [x] Subclass `WKWebView` (`RTFDWebView`) overriding `willOpenMenu(_:with:)` to insert **"Edit Here"** at the top of the native context menu while preserving useful standard items (Copy, Look Up, etc.) and stripping irrelevant browser items (Reload).
+- [x] Annotate rendered Markdown blocks (headings, paragraphs, list items, blockquotes, code/Mermaid/math/image blocks) with source line/offset metadata in `RTFDCore` (`MarkdownSourceMapper`) / `renderer.js`, and use hit-testing + caret-range matching at the right-click point to resolve the exact target character offset in raw Markdown (or block start for Mermaid/LaTeX/images).
+- [x] Transition active tab to `.rawText`, focus `NSTextView`, place the cursor at the resolved offset, scroll it into view, and enter **Insert mode** if vi keybindings are enabled.
+
+### Feature D: Core `vi` Keybindings (User Preference)
+- [x] Add `AppPreferences` (`UserDefaults`-backed `viKeybindingsEnabled`) and a macOS **Settings (`⌘,`)** scene (`SettingsView`).
+- [x] Implement a pure-Swift, unit-tested `ViKeyEngine` in `RTFDCore` covering Normal, Insert, Visual, and Visual-Line modes; numeric counts; core motions (`h/j/k/l`, `w/b/e`, `0/^/$`, `gg/G`, `f/t`); edits (`i/I/a/A/o/O`, `x`, `d`/`c`/`y` + motion, `dd`/`cc`/`yy`, `p/P`, `u`, `Ctrl+R`); basic text objects (`ciw`, `ci"`, `ci(`); and `/` search (`n`/`N`).
+- [x] Integrate `ViKeyEngine` into a `NSTextView` subclass (`RTFDTextView`) with a subtle bottom status bar (`NORMAL` / `INSERT` / `VISUAL` / search prompt), defaulting to Normal mode on normal raw-view entry and Insert mode on "Edit Here".
+- [x] Support vi navigation & search in Formatted view (`j`/`k`, `Ctrl+D`/`Ctrl+U`, `gg`/`G`, `/`, `n`/`N`) when vi mode is enabled.
+
+### Feature E: Native macOS Unsaved-State Indicators
+- [x] Add `WindowDocumentStateBridge` (`NSViewRepresentable`) to drive `NSWindow.isDocumentEdited` (red close-button dirty dot + Window menu bullet) and `NSWindow.representedURL` (dimmable titlebar document proxy icon + `⌘`-click path menu) without replacing SwiftUI's window delegate.
+- [x] Bind native `.navigationTitle` (active filename / project / `rtfd`) and `.navigationSubtitle` (`"Edited"` when dirty, `"Edited — Conflict"` when conflicted) on the main `NavigationSplitView`.
+- [x] Update `DocumentTabBarView` to render the standard macOS dirty dot inside the tab close-button slot (transitioning to `×` on hover) while keeping the conflict warning badge.
+- [x] Track `lastSyncedText` (CoW-shared when clean) in `DocumentBuffer` so undoing back to the saved state clears unsaved indicators immediately and cancels pending auto-save; flush all dirty tabs on resign, window close, and terminate.
 
 ---
 

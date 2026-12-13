@@ -9,6 +9,11 @@ import RTFDCore
 final class DocumentSyncController {
     var buffers: [UUID: DocumentBuffer] = [:]
 
+    /// True when any loaded document buffer has unsaved edits or an unresolved external conflict.
+    var hasAnyUnsavedBuffer: Bool {
+        buffers.values.contains { $0.hasUnsavedChanges }
+    }
+
     private var bufferLoadTasks: [UUID: Task<Void, Never>] = [:]
     private var autoSaveTasks: [UUID: Task<Void, Never>] = [:]
     private var externalCheckTasks: [UUID: Task<Void, Never>] = [:]
@@ -55,6 +60,7 @@ final class DocumentSyncController {
                     loadError: nil,
                     externalRevision: nextRev,
                     lastSyncedSnapshot: loaded.snapshot,
+                    lastSyncedText: loaded.text,
                     conflict: nil
                 )
             case .failure(let error):
@@ -82,6 +88,14 @@ final class DocumentSyncController {
         guard var buffer = buffers[tabID], buffer.isLoaded else { return }
         guard buffer.text != newText else { return }
         buffer.text = newText
+
+        if !buffer.hasConflict, let syncedText = buffer.lastSyncedText, newText == syncedText {
+            buffer.isDirty = false
+            buffers[tabID] = buffer
+            cancelAutoSave(for: tabID)
+            return
+        }
+
         buffer.isDirty = true
         buffers[tabID] = buffer
 
@@ -191,6 +205,7 @@ final class DocumentSyncController {
         case .success(.saved(let newSnapshot)):
             recordSelfWrite(path: standardizedPath)
             buffer.lastSyncedSnapshot = newSnapshot
+            buffer.lastSyncedText = savedText
             buffer.conflict = nil
             // Keep dirty true only if the user typed additional edits while the async save was in flight
             if buffer.text == savedText {
@@ -296,6 +311,7 @@ final class DocumentSyncController {
                     buffer.text = text
                     buffer.isDirty = false
                     buffer.lastSyncedSnapshot = snapshot
+                    buffer.lastSyncedText = text
                     buffer.conflict = nil
                     buffer.externalRevision += 1
                 }
@@ -338,9 +354,11 @@ final class DocumentSyncController {
             if let fresh = try? DocumentSyncEngine.load(at: fileURL) {
                 buffer.text = fresh.text
                 buffer.lastSyncedSnapshot = fresh.snapshot
+                buffer.lastSyncedText = fresh.text
             } else {
                 buffer.text = cachedDiskText
                 buffer.lastSyncedSnapshot = cachedSnapshot
+                buffer.lastSyncedText = cachedDiskText
             }
             buffer.isDirty = false
             buffer.conflict = nil
@@ -370,6 +388,7 @@ final class DocumentSyncController {
             recordSelfWrite(path: standardizedURL.path)
             buffer.isDirty = false
             buffer.lastSyncedSnapshot = newSnapshot
+            buffer.lastSyncedText = buffer.text
             buffer.conflict = nil
             buffers[tabID] = buffer
 

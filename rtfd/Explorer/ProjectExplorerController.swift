@@ -117,8 +117,9 @@ final class ProjectExplorerController {
 
     // MARK: - CRUD Operations
 
-    func createMarkdownFile(
+    func createFile(
         named rawName: String,
+        formatID: String?,
         inParentRelativePath parentRelativePath: String,
         projectID: UUID,
         rootURL: URL
@@ -128,7 +129,9 @@ final class ProjectExplorerController {
             return .failure(.message("Enter a valid file name without path separators."))
         }
 
-        let fileName = ensureSupportedExtension(for: trimmed)
+        let chosenFormat = formatID.flatMap { formatRegistry.format(forID: $0) }
+            ?? formatRegistry.creatableFormats.first
+        let fileName = ensureExtension(for: trimmed, preferredFormat: chosenFormat)
         let relativePath = parentRelativePath.isEmpty ? fileName : "\(parentRelativePath)/\(fileName)"
         let targetURL = rootURL.appendingPathComponent(relativePath)
 
@@ -193,7 +196,7 @@ final class ProjectExplorerController {
             return .failure(.message("Enter a valid name without path separators."))
         }
 
-        let finalName = node.isDirectory ? trimmed : ensureSupportedExtension(for: trimmed)
+        let finalName = node.isDirectory ? trimmed : ensureExtension(for: trimmed, preferredFormat: formatRegistry.format(for: URL(fileURLWithPath: node.name)))
         let parentPath = (node.relativePath as NSString).deletingLastPathComponent
         let newRelativePath = parentPath.isEmpty ? finalName : "\(parentPath)/\(finalName)"
         guard newRelativePath != node.relativePath else { return .success(nil) }
@@ -237,8 +240,16 @@ final class ProjectExplorerController {
 
     // MARK: - Helpers
 
-    private func ensureSupportedExtension(for name: String) -> String {
-        let ext = (name as NSString).pathExtension
+    private func ensureExtension(for name: String, preferredFormat: (any DocumentFormat)?) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        if let preferredFormat {
+            if preferredFormat.fileExtensions.contains(ext) {
+                return name
+            }
+            if !preferredFormat.defaultExtension.isEmpty {
+                return "\(name).\(preferredFormat.defaultExtension)"
+            }
+        }
         return formatRegistry.isSupported(extension: ext) ? name : "\(name).md"
     }
 

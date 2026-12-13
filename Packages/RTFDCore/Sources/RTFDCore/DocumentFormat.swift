@@ -19,8 +19,20 @@ public protocol DocumentFormat: Sendable {
     var id: String { get }
     var displayName: String { get }
     var fileExtensions: Set<String> { get }
+    var defaultExtension: String { get }
     var supportsRawTextEditing: Bool { get }
+    var canCreateNew: Bool { get }
     var defaultViewMode: DocumentViewMode { get }
+}
+
+public extension DocumentFormat {
+    var defaultExtension: String {
+        fileExtensions.sorted().first ?? ""
+    }
+
+    var canCreateNew: Bool {
+        supportsRawTextEditing
+    }
 }
 
 /// Built-in Markdown document format (v1).
@@ -28,7 +40,9 @@ public struct MarkdownFormat: DocumentFormat, Hashable, Sendable {
     public let id = "markdown"
     public let displayName = "Markdown"
     public let fileExtensions: Set<String> = ["md", "markdown"]
+    public let defaultExtension = "md"
     public let supportsRawTextEditing = true
+    public let canCreateNew = true
     public let defaultViewMode: DocumentViewMode = .formatted
 
     public init() {}
@@ -54,6 +68,15 @@ public struct DocumentFormatRegistry: Sendable {
 
     public var supportedExtensions: Set<String> {
         Set(formatsByExtension.keys)
+    }
+
+    /// Formats that can be created as new blank files from the Explorer context menu.
+    public var creatableFormats: [any DocumentFormat] {
+        formats.filter(\.canCreateNew)
+    }
+
+    public func format(forID id: String) -> (any DocumentFormat)? {
+        formats.first { $0.id == id }
     }
 
     public func format(for url: URL) -> (any DocumentFormat)? {

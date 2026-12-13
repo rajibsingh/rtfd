@@ -16,9 +16,9 @@
 
 ## Platform, Distribution & Constraints
 
-- **Platform**: macOS only, targeting the latest macOS release.
-- **Distribution**: Built for eventual **Mac App Store** distribution (App Sandbox enabled with security-scoped bookmarks for user-selected project folders).
-- **Windowing**: Single main window for v1 (multi-window support deferred to a later release).
+- **Platform**: macOS only, targeting the latest macOS release (macOS 27 / Swift 6).
+- **Distribution**: Built for eventual **Mac App Store** distribution (App Sandbox enabled with security-scoped bookmarks for user-selected project folders, Hardened Runtime, custom macOS HIG app icon, and bundled open-source acknowledgements).
+- **Windowing**: Single main window for v1 (plus native macOS **Settings (`⌘,`)** and **Acknowledgements** windows; multi-window document workspaces deferred to a later release).
 - **Look & Feel**: Clean native macOS Human Interface Guidelines (HIG) design with automatic system light/dark mode. No customizable typography; reading width adapts naturally to the right-hand file view pane size.
 - **Offline-First Network Policy**: All app functionality, file management, and Markdown/diagram/math rendering run strictly locally with zero telemetry, cloud sync, or remote scripts. The **only** permitted network access is fetching remote images (`https://`) referenced inside Markdown documents (plus handing off clicked `https://` links to the user's default macOS browser).
 - **Performance**: Native SwiftUI application prioritizing speed, low CPU utilization, and low memory footprint.
@@ -32,74 +32,81 @@
 - Displays user-added project root folders **sorted alphabetically**, separated by clear visual dividers between projects.
 - **Single Active Project Accordion**: Only the currently active project is expanded ("open") with its subfolders and documents visible; all other projects are displayed collapsed ("closed"). Selecting a closed project expands it, collapses the previous project, and switches the right pane to that project's tab workspace.
 - The list of added projects is **persisted across app launches**.
-- For the active project, displays a **live-updating, filtered folder tree** (arbitrarily deep) showing only subfolders that contain supported documentation file types.
+- For the active project, displays a **live-updating, filtered folder tree** (arbitrarily deep) showing only subfolders that contain supported documentation file types (with manual refresh available via **`View > Refresh Explorer` (`⌘R`)**).
 - **Directory Pruning**: Automatically skips hidden folders (e.g., `.git`) and `.gitignore`d / common build and dependency folders (e.g., `node_modules`, `build`, `.build`, `DerivedData`, `venv`) by default so only the project's own documentation is shown.
 - **Project Management**:
   - Right-clicking a blank area in the **explorer pane** offers **Add Project…**
-  - A toolbar **`+`** button and **`File > Add Project…`** menu item also add a new project.
-  - Right-clicking a project root offers **Remove Project** to remove it from the explorer (without deleting files on disk).
+  - A toolbar **`+`** button and **`File > Add Project…` (`⇧⌘O`)** menu item also add a new project.
+  - Right-clicking a project root offers **Reveal in Finder**, **Relink Project Folder…** (when moved/unavailable), and **Remove Project** (removes from explorer only, never deletes disk files).
 - **File & Folder Operations**:
-  - Right-clicking within a project supports **creating**, **renaming**, and **deleting** Markdown files and folders.
-  - **Delete** displays a confirmation dialog and moves items to the **macOS Trash** (recoverable via Finder).
+  - Right-clicking a **project root**, **folder**, or **file** (targeting that file's parent folder) supports **New File…**, **New Folder…**, **Reveal in Finder**, **Rename…**, and **Move to Trash…**.
+  - **New File…** presents a creation sheet with a dynamic **File Type** picker populated from `DocumentFormatRegistry`'s creatable formats (showing *Markdown (`.md`)* initially, scaling automatically as new creatable filetypes are added).
+  - **Move to Trash…** displays a confirmation dialog and moves items to the **macOS Trash** (recoverable via Finder).
   - Newly created empty folders remain visible in the Explorer during the current session until populated or until app restart, even though empty folders are otherwise hidden by the filter.
 
 ### Right Pane — Document View & Per-Project Tabs
 - Clicking a file within the active project opens it in a **new tab**—or **refocuses the existing tab** if that file is already open in the active project.
 - Switching to a different project switches the right pane to that project's own tab workspace. Returning to a previously opened project **restores its previously open tabs**.
 - Each project's **open tabs** (and each Markdown tab's current view mode) **persist across app launches**.
+- Duplicate filenames across open tabs automatically display their disambiguating parent folder path.
+- **Native macOS Unsaved-State Indicators**:
+  - **Window Close Button & Window Menu**: Sets `NSWindow.isDocumentEdited` whenever any open document has unsaved edits or an unresolved conflict, showing the standard macOS dark dot inside the red close button and bullet in the **Window** menu.
+  - **Window Titlebar**: Displays the active document's filename with a native macOS document proxy icon / `⌘`-click path menu (`NSWindow.representedURL`, dimmed while edited) and an `"Edited"` subtitle (or `"Edited — Conflict"` when conflicted).
+  - **Tab Bar**: Displays the standard macOS filled dirty dot inside the tab's close-button slot (switching to `×` on hover), plus an orange warning triangle for external conflicts. Undoing back to the last-saved content clears all unsaved indicators immediately.
 - **Markdown View**:
   - Newly opened Markdown files default to **Formatted view**.
-  - Provides a toolbar toggle and keyboard shortcut (**`Cmd+/`**, matching Typora's source-mode toggle without colliding with macOS's built-in `Cmd+E` *Use Selection for Find*) to switch between **formatted** (read-only) and **raw text** (editable) views.
+  - Provides a toolbar toggle and keyboard shortcut (**`⌘/`**) to switch between **formatted** (read-only) and **raw text** (editable) views.
+  - **"Edit Here" Context Menu**: Right-clicking anywhere in formatted preview shows **Edit Here** at the top of the native context menu (alongside useful standard items like *Copy* and *Look Up*, with irrelevant browser items like *Reload* removed). Selecting **Edit Here** switches to raw text view, focuses the editor, places the cursor at the clicked source position (or block start for Mermaid diagrams, LaTeX blocks, or images), and scrolls it into view.
 - **PDF View (v2)**: Displays PDF documents with zooming, selection, and annotation tools.
 
 ## Core Capabilities
 
-### Markdown Support (v1)
+### Markdown Support (v1 / v1.1)
 - **Editing**: Full editing in raw text view (formatted view is read-only).
-  *(Note: WYSIWYG editing inside formatted view is intentionally out of scope for v1 to keep editing fast, predictable, and safe alongside agentic tools.)*
+  *(Note: WYSIWYG editing inside formatted view is intentionally out of scope to keep editing fast, predictable, and safe alongside agentic tools.)*
 - **Rendered Features** *(local bundled renderer in `WKWebView`)*:
   - CommonMark + GitHub Flavored Markdown (headings, emphasis, strikethrough, lists, task lists, tables, blockquotes, links, syntax-highlighted code blocks).
   - **Images**: Local project images and remote `https://` images.
-  - **Mermaid diagrams**.
-  - **YAML frontmatter**.
-  - **LaTeX math**.
+  - **Mermaid diagrams** *(lazy-loaded on demand only when a document contains Mermaid blocks)*.
+  - **YAML frontmatter** *(collapsible metadata card)*.
+  - **LaTeX math** *(inline and display math via bundled KaTeX)*.
 - **Link Handling**:
-  - **Relative local links** to supported documents open in a new tab (or refocus the existing tab if already open in the active project).
-  - **External web links** (`http://` / `https://`) open in the user's default macOS browser.
+  - **Relative local links** to supported documents open in a new tab (or refocus the existing tab if already open in the active project), supporting `#fragment` anchors.
+  - **External web links** (`http://` / `https://` / `mailto:`) open in the user's default macOS browser.
 
-### Auto-Save & External File Change Behavior
+### Core `vi` Keybindings (User Preference — v1.1)
+- Configured in native macOS **Settings (`⌘,`)** via an *"Enable vi keybindings"* toggle persisted in `UserDefaults`.
+- **Raw Text Editor**: Core vi modal editing—Normal, Insert, Visual, and Visual-Line modes; numeric counts (`5j`, `3dd`); motions (`h/j/k/l`, `w/b/e`, `0/^/$`, `gg/G`, `f/F/t/T`, `Ctrl+D`/`Ctrl+U`); edits (`i/I/a/A/o/O`, `x`, `D`, `C`, `J`, `d`/`c`/`y` + motion, `dd`/`cc`/`yy`, `p/P`, `u`, `Ctrl+R`); basic text objects (`iw`/`aw`, `i"`/`a"`, `i'`/`a'`, `` i` ``/`` a` ``, `i(`/`a(`, `i[`/`a[`, `i{`/`a{`); `/` search (`n`/`N`); block cursor in Normal/Visual; and a subtle bottom mode bar (`NORMAL` / `INSERT` / `VISUAL`).
+- **Initial Mode**: Starts in **Normal mode** when entering raw text view generally (`⌘/` or opening a raw tab), and starts in **Insert mode** when entering via **"Edit Here"**.
+- **Formatted View**: When vi mode is enabled, `j`/`k`, `Ctrl+D`/`Ctrl+U`, `gg`/`G`, and `/` (`n`/`N`) scroll and search in the formatted preview.
+
+### Auto-Save, Explicit Save & External File Change Behavior
 Because `rtfd` is designed to work alongside agentic coding tools modifying files on disk, saving and reloading follow strict safety rules so neither user edits nor external agent edits are silently lost:
 
-1. **Auto-Save Trigger**: When editing in raw text view, `rtfd` automatically saves changes to disk after a short typing pause (e.g., 1–2 seconds) and when switching tabs, switching projects, or closing/unfocusing the window.
-2. **Pre-Write Conflict Check**: Before flushing an auto-save to disk, `rtfd` verifies that the file on disk has not changed since the last synced snapshot (comparing modification timestamp and content hash). It **never** silently overwrites a newer external edit.
-3. **External Change with No Unsaved Local Edits**: When an agent or external tool modifies an open file on disk and the editor buffer is clean, `rtfd` **automatically reloads** the updated file immediately.
-4. **External Change with Unsaved Local Edits**: When an external change occurs while the user has unflushed local edits (or is detected during the pre-write check), `rtfd` pauses auto-save for that file and warns the user, asking whether to **Reload from Disk (discard local changes)** or **Keep Local Changes** (overwriting disk on next save).
-5. **Live Explorer Updates**: Filesystem additions, renames, and deletions by external tools automatically update the Explorer sidebar while preserving its filtered view.
+1. **Auto-Save Trigger**: When editing in raw text view, `rtfd` automatically saves changes to disk after a short typing pause (1.5 seconds) and when switching tabs, switching projects, toggling source view, or closing/unfocusing the window.
+2. **Explicit Save & Save As**:
+   - **`File > Save` (`⌘S`)**: Always enabled whenever an editable document is active; flushes immediately using the pre-write conflict check. If the active file has an unresolved external conflict, `⌘S` surfaces a conflict resolution dialog (**Reload from Disk** vs. **Keep Local Changes**) rather than silently overwriting.
+   - **`File > Save As…` (`⇧⌘S`)**: Opens a native `NSSavePanel` to save a copy to a chosen path/filename (opening it in a tab and refreshing the Explorer if saved inside the active project).
+3. **Pre-Write Conflict Check**: Before flushing an auto-save or `⌘S` save to disk, `rtfd` verifies that the file on disk has not changed since the last synced snapshot (comparing modification timestamp, file size, and SHA-256 content hash). It **never** silently overwrites a newer external edit.
+4. **External Change with No Unsaved Local Edits**: When an agent or external tool modifies an open file on disk and the editor buffer is clean, `rtfd` **automatically reloads** the updated file immediately.
+5. **External Change with Unsaved Local Edits**: When an external change occurs while the user has unflushed local edits (or is detected during the pre-write check), `rtfd` pauses auto-save for that file and displays an inline conflict banner asking whether to **Reload from Disk** or **Keep Local Changes** (or **Discard & Close** / **Save Local Copy** if deleted externally).
+6. **Live Explorer Updates**: Filesystem additions, renames, and deletions by external tools automatically update the Explorer sidebar while preserving its filtered view.
 
 ### PDF Support (v2)
 - Native viewing with zooming and text selection.
 - Annotations: **highlights**, **notes**, and **bookmarks**, saved **directly to the PDF file** using standard PDF annotation and outline structures.
 
 ### Search & Navigation
-- **Active Document Search**: In-document find (`Cmd+F`) for the currently active document (in both raw text and formatted views).
+- **Active Document Search**: In-document find (`⌘F`, plus `/` in vi mode) for the currently active document in both raw text and formatted views.
+- **Tab Navigation**: `⌘W` (Close Tab), `⇧⌘[` / `⇧⌘]` (Previous / Next Tab), and right-click tab context menus (*Close Tab*, *Close Other Tabs*).
 
 ## Milestones & Future Formats
 
-- **v1 (MVP)**: Single-window multi-project Explorer (alphabetical accordion, `.gitignore`/hidden pruning, create/rename/trash), persisted per-project tab workspaces, and full Markdown viewing/editing (GFM, Mermaid, YAML frontmatter, LaTeX math, local + remote images, relative + external links, conflict-safe auto-save, live reload, and active-document search).
-- **v2**: PDF viewing (zooming, selection, search) and annotations (highlights, notes, bookmarks saved directly to the PDF file).
+- **v1.0 (Completed)**: Single-window multi-project Explorer (alphabetical accordion, `.gitignore`/hidden pruning, create/rename/trash), persisted per-project tab workspaces, full Markdown viewing/editing (GFM, Mermaid, YAML frontmatter, LaTeX math, local + remote images, relative + external links, conflict-safe auto-save, live reload, active-document search), custom macOS HIG app icon, and App Sandbox Release archive.
+- **v1.1 (Completed)**: **"Edit Here"** right-click preview-to-source jump, optional **Core `vi` keybindings** (Settings `⌘,`, raw editor modal editing + formatted preview navigation), Explorer **New File…** with dynamic filetype picker on roots/folders/files, **`File > Save` (`⌘S`)** (conflict-prompting) + **`File > Save As…` (`⇧⌘S`)**, and **native macOS unsaved-state indicators** (`NSWindow.isDocumentEdited` close-button dot, titlebar proxy icon & `"Edited"` subtitle, close-slot tab dirty dot).
+- **v2 (Planned)**: PDF viewing (zooming, selection, search) and annotations (highlights, notes, bookmarks saved directly to the PDF file).
 - **Future**: Multi-window support and additional document formats (`.txt`, `.docx`).
 
-## v1 Implementation Plan
+## Implementation Reference
 
-The full step-by-step engineering plan and verification checklists are maintained in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). High-level phases for v1 (targeting macOS 27 / Xcode 27 / Swift 6):
-
-1. **Phase 1 — Scaffolding, App Sandbox & Core Shell**: Initialize Xcode project + `RTFDCore` Swift Package, configure Mac App Store App Sandbox entitlements, `DocumentFormat` registry, and single-window `NavigationSplitView` shell with menu/toolbar commands (`+`, `Cmd+/`).
-2. **Phase 2 — Project Registry, Bookmarks & Filtered Explorer**: Persist projects via security-scoped bookmarks, build the alphabetical single-active-project accordion, implement async `.gitignore`/hidden-folder pruning, and add Explorer CRUD (New File, New Folder pinned in session, Rename, Trash Delete).
-3. **Phase 3 — Per-Project Tab Workspace & Raw Editor**: Implement persisted per-project `TabSession` switching (with duplicate-tab refocusing) and the AppKit `NSTextView` raw Markdown editor with native `Cmd+F` Find Bar.
-4. **Phase 4 — Offline-First Formatted Viewer (`WKWebView`)**: Bundle local GFM/frontmatter, syntax highlighting, KaTeX, and Mermaid assets served via custom `WKURLSchemeHandler` + strict CSP (`https:` images allowed), reuse a single `WKWebView` across tabs, route local/external links, and wire up `Cmd+F` search.
-5. **Phase 5 — Live FS Watching, Auto-Save & Agentic Conflict Safety**: Add `FSEvents` live Explorer/file monitoring and `DocumentSyncEngine` (snapshot-verified debounced auto-save, seamless clean auto-reload, and dirty-buffer conflict prompts).
-6. **Phase 6 — Polish, Profiling & App Store Readiness**: Profile startup/CPU/memory in Instruments, polish HIG edge cases, bundle library attributions, and validate App Sandbox archive for the Mac App Store.
-
-
-## Feature Wishlist
-1. Right clicking on a markdown document in preview in the doc pane, context menu gives an option to "edit here" which will toggle the window to raw text mode and put cursor where the user clicked in the document.
+Detailed phase checklists, the post-v1 code review refactoring log, and v1.1 deliverables are maintained in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).

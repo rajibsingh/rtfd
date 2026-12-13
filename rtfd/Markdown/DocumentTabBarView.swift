@@ -47,8 +47,8 @@ private struct DocumentTabItemView: View {
 
     @State private var isHovering = false
 
-    private var isDirty: Bool {
-        buffer?.isDirty == true
+    private var isUnsaved: Bool {
+        buffer?.hasUnsavedChanges == true
     }
 
     private var hasConflict: Bool {
@@ -80,28 +80,31 @@ private struct DocumentTabItemView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.caption2)
                     .foregroundStyle(.orange)
-                    .help("External change conflict")
-            } else if isDirty {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 6, height: 6)
-                    .help("Unsaved changes")
+                    .help("External change conflict — unsaved changes")
             }
 
             Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16, height: 16)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(isHovering ? Color.primary.opacity(0.08) : Color.clear)
-                    )
+                ZStack {
+                    if isUnsaved && !isHovering {
+                        Circle()
+                            .fill(isActive ? Color.primary.opacity(0.65) : Color.secondary.opacity(0.75))
+                            .frame(width: 7, height: 7)
+                    } else {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 16, height: 16)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(isHovering ? Color.primary.opacity(0.08) : Color.clear)
+                )
             }
             .buttonStyle(.plain)
-            .opacity(isActive || isHovering ? 1 : 0)
-            .accessibilityLabel("Close \(tab.title)")
-            .help("Close Tab (⌘W)")
+            .opacity(isUnsaved || isActive || isHovering ? 1 : 0)
+            .accessibilityLabel(isUnsaved ? "Close \(tab.title) (unsaved changes)" : "Close \(tab.title)")
+            .help(isUnsaved ? "Unsaved changes — Click to Save & Close (⌘W)" : "Close Tab (⌘W)")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

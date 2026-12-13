@@ -4,7 +4,130 @@ import Observation
 import RTFDCore
 import WebKit
 
-/// Owns a single reusable `WKWebView` instance per window for all formatted Markdown tabs.
+/// Custom `WKWebView` subclass adding native "Edit Here" context-menu integration
+/// and optional vi-style scroll/search navigation in formatted preview mode.
+@MainActor
+final class RTFDWebView: WKWebView {
+    var onRequestEditHereAtPoint: ((CGPoint) -> Void)?
+    var isViModeEnabled: Bool = false
+    var onViScrollCommand: ((String) -> Void)?
+    var onViOpenSearch: (() -> Void)?
+    var onViSearchStep: ((Bool) -> Void)?
+
+    private var lastContextClickDOMPoint: CGPoint = .zero
+    private var lastGKeyTimestamp: Date?
+
+    private static let removedContextMenuIdentifiers: Set<String> = [
+        "WKMenuItemIdentifierReload",
+        "WKMenuItemIdentifierGoBack",
+        "WKMenuItemIdentifierGoForward",
+        "WKMenuItemIdentifierOpenLinkInNewWindow",
+        "WKMenuItemIdentifierDownloadLinkedFile",
+        "WKMenuItemIdentifierDownloadImage"
+    ]
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+
+        let localPoint = convert(event.locationInWindow, from: nil)
+        let domY = isFlipped ? localPoint.y : (bounds.height - localPoint.y)
+        lastContextClickDOMPoint = CGPoint(x: localPoint.x, y: domY)
+
+        // Strip irrelevant browser-only actions while preserving Copy, Look Up, Search with Google, etc.
+        for item in menu.items.reversed() {
+            if let identifier = item.identifier?.rawValue,
+               Self.removedContextMenuIdentifiers.contains(identifier)
+            {
+                menu.removeItem(item)
+            }
+        }
+        // Clean up any leading or consecutive separators left after stripping
+        while let first = menu.items.first, first.isSeparatorItem {
+            menu.removeItem(first)
+        }
+
+        let editHereItem = NSMenuItem(
+            title: "Edit Here",
+            action: #selector(handleEditHereAction),
+            keyEquivalent: ""
+        )
+        editHereItem.target = self
+
+        menu.insertItem(editHereItem, at: 0)
+        if menu.items.count > 1 {
+            menu.insertItem(.separator(), at: 1)
+        }
+    }
+
+    @objc private func handleEditHereAction() {
+        onRequestEditHereAtPoint?(lastContextClickDOMPoint)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard isViModeEnabled else {
+            super.keyDown(with: event)
+            return
+        }
+
+        // Always allow Command shortcuts to bubble normally
+        if event.modifierFlags.contains(.command) {
+            super.keyDown(with: event)
+            return
+        }
+
+        if event.modifierFlags.contains(.control), let ch = event.charactersIgnoringModifiers?.lowercased() {
+            if ch == "d" {
+                lastGKeyTimestamp = nil
+                onViScrollCommand?("halfDown")
+                return
+            } else if ch == "u" {
+                lastGKeyTimestamp = nil
+                onViScrollCommand?("halfUp")
+                return
+            }
+        }
+
+        guard let chars = event.characters, chars.count == 1, let ch = chars.first else {
+            lastGKeyTimestamp = nil
+            super.keyDown(with: event)
+            return
+        }
+
+        switch ch {
+        case "j":
+            lastGKeyTimestamp = nil
+            onViScrollCommand?("down")
+        case "k":
+            lastGKeyTimestamp = nil
+            onViScrollCommand?("up")
+        case "G":
+            lastGKeyTimestamp = nil
+            onViScrollCommand?("bottom")
+        case "g":
+            let now = Date()
+            if let prev = lastGKeyTimestamp, now.timeIntervalSince(prev) < 0.6 {
+                lastGKeyTimestamp = nil
+                onViScrollCommand?("top")
+            } else {
+                lastGKeyTimestamp = now
+            }
+        case "/":
+            lastGKeyTimestamp = nil
+            onViOpenSearch?()
+        case "n":
+            lastGKeyTimestamp = nil
+            onViSearchStep?(true)
+        case "N":
+            lastGKeyTimestamp = nil
+            onViSearchStep?(false)
+        default:
+            lastGKeyTimestamp = nil
+            super.keyDown(with: event)
+        }
+    }
+}
+
+/// Owns a single reusable `RTFDWebView` instance per window for all formatted Markdown tabs.
 /// Defers loading the shell HTML until the first formatted render so empty or raw-text-only launches
 /// avoid spinning up WebKit helper processes unnecessarily.
 @MainActor
@@ -26,7 +149,7 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         let scrollY: Double
     }
 
-    let webView: WKWebView
+    let webView: RTFDWebView
     private let schemeHandler: RTFDAssetSchemeHandler
 
     private var hasRequestedShellLoad = false
@@ -42,6 +165,9 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
     var pendingFragmentByTab: [UUID: String] = [:]
 
     var onOpenLocalDocument: ((String, String?) -> Void)?
+    var onEditHere: ((UUID, PreviewClickHit) -> Void)?
+    var onViOpenSearch: (() -> Void)?
+    var onViSearchStep: ((Bool) -> Void)?
 
     override init() {
         let handler = RTFDAssetSchemeHandler()
@@ -51,7 +177,7 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         configuration.setURLSchemeHandler(handler, forURLScheme: RTFDAssetSchemeHandler.scheme)
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = RTFDWebView(frame: .zero, configuration: configuration)
         webView.setValue(false, forKey: "drawsBackground")
         self.webView = webView
 
@@ -61,6 +187,23 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         configuration.userContentController.add(proxy, name: "rtfdLink")
         configuration.userContentController.add(proxy, name: "rtfdScroll")
         webView.navigationDelegate = self
+
+        webView.onRequestEditHereAtPoint = { [weak self] point in
+            self?.locateClickAndRequestEditHere(at: point)
+        }
+        webView.onViScrollCommand = { [weak self] command in
+            self?.performViScroll(command)
+        }
+        webView.onViOpenSearch = { [weak self] in
+            self?.onViOpenSearch?()
+        }
+        webView.onViSearchStep = { [weak self] forward in
+            self?.onViSearchStep?(forward)
+        }
+    }
+
+    func setViModeEnabled(_ enabled: Bool) {
+        webView.isViModeEnabled = enabled
     }
 
     private func ensureShellLoaded() {
@@ -114,6 +257,47 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
     func clearScrollState(for tabID: UUID) {
         scrollPositions.removeValue(forKey: tabID)
         pendingFragmentByTab.removeValue(forKey: tabID)
+    }
+
+    // MARK: - Edit Here & Vi Scroll
+
+    private func locateClickAndRequestEditHere(at domPoint: CGPoint) {
+        guard let tabID = currentTabID, isShellLoaded else { return }
+
+        webView.callAsyncJavaScript(
+            "return window.rtfdLocateClick(x, y);",
+            arguments: ["x": Double(domPoint.x), "y": Double(domPoint.y)],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                let hit: PreviewClickHit
+                if case .success(let raw) = result, let dict = raw as? [String: Any] {
+                    hit = PreviewClickHit(
+                        isFrontmatter: (dict["isFrontmatter"] as? Bool) ?? false,
+                        isBlockStartOnly: (dict["isBlockStartOnly"] as? Bool) ?? false,
+                        blockBodyUTF16Offset: (dict["blockBodyUTF16Offset"] as? NSNumber)?.intValue ?? 0,
+                        blockBodyUTF16Length: (dict["blockBodyUTF16Length"] as? NSNumber)?.intValue ?? 0,
+                        beforeText: (dict["beforeText"] as? String) ?? "",
+                        afterText: (dict["afterText"] as? String) ?? ""
+                    )
+                } else {
+                    hit = PreviewClickHit(blockBodyUTF16Offset: 0)
+                }
+                self.onEditHere?(tabID, hit)
+            }
+        }
+    }
+
+    private func performViScroll(_ command: String) {
+        guard isShellLoaded else { return }
+        webView.callAsyncJavaScript(
+            "window.rtfdViScroll(command);",
+            arguments: ["command": command],
+            in: nil,
+            in: .page
+        ) { _ in }
     }
 
     // MARK: - Find in Formatted View

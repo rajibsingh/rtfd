@@ -2,20 +2,20 @@
 
 ## Core Principles
 
-1. **Native macOS SwiftUI Application**: Built natively in Swift and SwiftUI targeting the latest version of macOS, adhering to macOS HIG with automatic system light/dark mode and pane-driven reading width.
-2. **Speed & Resource Efficiency**: Prioritize fast startup, low CPU usage, and low memory footprint—including reusing WebKit views across tabs and scanning/expanding only the active project on demand.
-3. **Pragmatic Reuse**: Use Apple system frameworks (`SwiftUI`, `AppKit`, `WebKit`, `PDFKit`, `UniformTypeIdentifiers`) and mature local libraries rather than custom reimplementations unless custom code yields clear wins in complexity, memory, or performance.
-4. **Offline-First & App Store Sandboxed**: Target **Mac App Store** distribution with **App Sandbox** enabled. All Markdown parsing, syntax highlighting, LaTeX math, and Mermaid rendering run strictly from app-bundled local assets with zero telemetry or cloud services. Outbound network access is permitted solely to load remote `https://` images referenced inside Markdown documents.
-5. **Format Extensibility**: Abstract supported file types (`DocumentFormat`), Explorer filtering, and right-pane viewers behind a protocol/registry so formats roll out cleanly (`Markdown` in v1 → `PDF` in v2 → `.txt`, `.docx` in future).
+1. **Native macOS SwiftUI Application**: Built natively in Swift 6 and SwiftUI targeting macOS 27, adhering to macOS HIG with automatic system light/dark mode and pane-driven reading width.
+2. **Speed & Resource Efficiency**: Prioritize fast startup, low CPU usage, and low memory footprint—including deferred WebKit initialization, lazy-loaded Mermaid, single-`WKWebView` reuse across tabs, off-main-actor filesystem/sync I/O, zero-allocation UTF-8 `.gitignore` matching, and clean-buffer eviction for inactive projects.
+3. **Pragmatic Reuse**: Use Apple system frameworks (`SwiftUI`, `AppKit`, `WebKit`, `PDFKit`, `CryptoKit`, `CoreServices`, `UniformTypeIdentifiers`) and mature local libraries rather than custom reimplementations unless custom code yields clear wins in complexity, memory, or performance.
+4. **Offline-First & App Store Sandboxed**: Target **Mac App Store** distribution with **App Sandbox** and **Hardened Runtime** enabled. All Markdown parsing, syntax highlighting, LaTeX math, and Mermaid rendering run strictly from app-bundled local assets (`Renderer.bundle`) with zero telemetry or cloud services. Outbound network access is permitted solely to load remote `https://` images referenced inside Markdown documents.
+5. **Format Extensibility & Testable Core**: Pure domain logic lives in a local Swift Package (`Packages/RTFDCore`) for fast headless Swift Testing (`swift test`), with supported formats abstracted behind `DocumentFormat` / `DocumentFormatRegistry` (`Markdown` in v1 → `PDF` in v2 → `.txt`, `.docx` in future).
 
 ## Milestones & Functional Scope
 
-- **v1 — Markdown Workspace**:
-  - Single main window with alphabetical single-active-project Explorer, persisted project roots, `.gitignore` + hidden-folder pruning, live `FSEvents` updates, and create/rename/trash operations.
-  - Persisted per-project tab workspaces (clicking an open file refocuses its tab; switching projects collapses the previous project, expands the new one, and restores its tabs across both project switches and app launches).
-  - Markdown formatted viewer (default on open, local bundled `WKWebView` supporting CommonMark, GFM, Mermaid, YAML frontmatter, LaTeX math, local + remote `https://` images, relative file links, and external browser links) + raw text editor (`NSTextView`, toggled via toolbar button or `Cmd+/`) with conflict-safe macOS auto-save.
-  - Active-document search (`Cmd+F`) in both text and formatted views.
-- **v2 — PDF Support**:
+- **v1.0 & v1.1 — Markdown Workspace *(Implemented)***:
+  - Single main window with alphabetical single-active-project Explorer, persisted security-scoped project roots, `.gitignore` + hidden-folder pruning, live `FSEvents` updates, and Explorer CRUD (New File with dynamic filetype picker across roots/folders/files, New Folder pinned in session, Rename, Reveal in Finder, Trash Delete).
+  - Persisted per-project tab workspaces (duplicate-tab refocusing, project switching with clean-buffer eviction, tab cycling shortcuts).
+  - Markdown formatted viewer (default on open, single reused `RTFDWebView` with bundled GFM/frontmatter/syntax/KaTeX and lazy-loaded Mermaid, local + remote `https://` images, relative/external links, **"Edit Here"** right-click source jump, formatted-view vi navigation, and `Cmd+F` Find bar).
+  - Markdown raw text editor (`RTFDTextView` subclass of `NSTextView`, toggled via toolbar or `Cmd+/`) with native `Cmd+F` Find Bar, optional **Core `vi` keybindings** (`ViKeyEngine`, Settings `⌘,`), conflict-safe debounced auto-save, `File > Save` (`⌘S`, conflict-prompting), and `File > Save As…` (`⇧⌘S`).
+- **v2 — PDF Support *(Planned)***:
   - Native PDF viewing via Apple `PDFKit` (`PDFView` / `PDFDocument`) with zooming, text selection, in-document search, and highlights, notes, and bookmarks saved directly back into the `.pdf` file.
 - **Future**:
   - Multi-window support and additional formats: plain text (`.txt`) and Word documents (`.docx`).
@@ -23,76 +23,65 @@
 ## App Sandbox & Persistence Architecture
 
 Because `rtfd` targets the **Mac App Store**:
-- **Entitlements**:
+- **Entitlements** (`rtfd/rtfd.entitlements`):
   - `com.apple.security.app-sandbox = true`
   - `com.apple.security.files.user-selected.read-write = true`
   - `com.apple.security.files.bookmarks.app-scope = true`
-  - `com.apple.security.network.client = true` *(used strictly for remote `https://` images in formatted Markdown; all other remote subresources such as scripts, stylesheets, and fonts are blocked via `WKContentRuleList` / CSP).*
-- **Security-Scoped Bookmarks**:
-  - When a user adds a project root via `NSOpenPanel`, `rtfd` stores a security-scoped bookmark (`URL.bookmarkData(options: .withSecurityScope)`) in local Application Support storage.
-  - On app launch, bookmarks are resolved and activated (`startAccessingSecurityScopedResource()`), granting read/write access to all subfolders and files within each added project root.
-- **Persisted Workspace State**:
-  - Persisted locally as a lightweight JSON store in Application Support containing:
-    - Added project roots (sorted alphabetically in UI by folder name, storing `id`, `displayName`, `bookmarkData`).
-    - `activeProjectID`.
-    - Per-project `TabSession` state (`openTabs` as project-relative paths, `activeTabID`, per-tab `viewMode` defaulting to `.formatted`).
-  - On restore, tabs whose backing files no longer exist on disk are pruned gracefully.
+  - `com.apple.security.network.client = true` *(used strictly for remote `https://` images in formatted Markdown; all remote scripts, stylesheets, fonts, frames, and `fetch`/`XHR` calls are blocked by the WebView CSP).*
+- **Security-Scoped Bookmarks** (`BookmarkManager`):
+  - When a user adds or relinks a project root via `NSOpenPanel`, `rtfd` preserves the original security-scoped `URL` and stores an app-scoped bookmark (`URL.bookmarkData(options: .withSecurityScope)`).
+  - On app launch, bookmarks are resolved, refreshed if stale, and activated (`startAccessingSecurityScopedResource()`), with clean `stopAccessingSecurityScopedResource()` teardown on project removal.
+- **Persisted Workspace & Preferences State**:
+  - `WorkspacePersistence` (`RTFDCore`) atomically writes `workspace.json` in Application Support containing added project roots (sorted in-place alphabetically in `WorkspaceStore`), `activeProjectID`, and per-project `TabSession` state (`openTabs` as project-relative paths, `activeTabID`, per-tab `viewMode`). Missing files are pruned gracefully on restore.
+  - `AppPreferences` persists user preferences (such as `viKeybindingsEnabled`) in `UserDefaults`.
 
-## High-Level Component Architecture
+## Modular Component Architecture
 
-### 1. Shell & Per-Project Tab Workspace
-- **Single-Window Two-Pane Shell**: macOS `NavigationSplitView` (`Window` / single main window scene in v1) with clean HIG toolbar (`+` button to add project, formatted/text view toggle), `File > Add Project…` menu command, `View > Toggle Source View` (`Cmd+/`), and Explorer context menus.
-- **Project Accordion & Tab Coordinator**:
-  - Projects render alphabetically in the Explorer with clear separators. Only `activeProjectID` is expanded; selecting another project updates `activeProjectID`, collapses the previous project, expands the selected one, and immediately swaps the right pane to the selected project's `TabSession`.
-  - Opening a file (from the Explorer or via a relative Markdown link) checks whether its canonical file URL is already open in the active project's `TabSession`: if so, it focuses that tab; otherwise, it appends and activates a new tab in `.formatted` mode.
+### 1. `RTFDCore` Swift Package (`Packages/RTFDCore`)
+Pure, platform-independent Swift 6 library with headless unit tests (34 tests across 13 suites):
+- `DocumentFormat` & `DocumentFormatRegistry`: extensible format registry exposing `supportedExtensions`, `defaultExtension`, `canCreateNew`, and `creatableFormats`.
+- `WorkspaceModels` & `WorkspacePersistence`: `ProjectRecord`, `DocumentTab`, `TabSession` (open/refocus, close, rename/delete path sync, tab cycling, duplicate-filename disambiguation), and versioned JSON snapshot persistence.
+- `RelativePathUtilities`: shared pure-Swift path validation, ancestor generation, prefix rebasing, and basename slicing.
+- `GitIgnoreMatcher` & `FilteredTreeBuilder`: zero-allocation UTF-8 glob matching (pre-encoded pattern bytes on `Rule`, nested `.gitignore` scoping) and async directory traversal using `.skipsHiddenFiles` with graceful handling of unreadable subdirectories.
+- `MarkdownFrontmatterParser`, `MarkdownPathResolver`, & `MarkdownSourceMapper`: YAML frontmatter extraction with exact `bodyUTF16Offset`, traversal-safe relative path resolution, and preview-click-to-source UTF-16 cursor mapping.
+- `DocumentSyncEngine`: `FileSnapshot` (`mtime`, `fileSize`, `SHA-256`) and conflict-safe `load`, `saveIfUnchanged`, `forceSave`, and `evaluateExternalChange` primitives.
+- `ViKeyEngine`: pure-Swift Core `vi` state machine operating on UTF-16 offsets (Normal, Insert, Visual, Visual-Line, `/` search, counts, motions, operators, basic text objects).
 
-### 2. Project Explorer, Pruning & Filesystem Watching
-- **Filtered Tree Builder**:
-  - Scans the active project root asynchronously off the main thread (inactive collapsed projects do not require eager tree traversal on launch, keeping startup fast and memory low).
-  - Skips hidden directories (names starting with `.`, such as `.git`) and common build/dependency directories (`node_modules`, `build`, `.build`, `DerivedData`, `venv`, `.venv`, `target`, `dist`), plus parses `.gitignore` rules inside the project root.
-  - Retains only directories that contain at least one supported file (arbitrarily deep), pruning empty branches—with an in-memory `sessionPinnedEmptyFolders` set so newly created folders remain visible during the current session until populated or until app restart.
-- **Explorer CRUD Operations**:
-  - Right-click context menus support **New Markdown File**, **New Folder**, **Rename**, and **Delete**.
-  - **Delete** requires user confirmation and uses `FileManager.default.trashItem(at:resultingItemURL:)` to move items safely to the macOS Trash.
-  - Renaming or trashing a file automatically updates or closes any matching open tab in the project's `TabSession`.
-- **Live Filesystem Watching**:
-  - Uses macOS `FSEvents` (`FSEventStreamCreate`) on the active project root with coalesced latency to update the filtered tree incrementally on external additions, renames, or deletions—avoiding polling and keeping idle CPU near zero.
+### 2. Application Shell & Workspace Coordinators (`rtfd/App`, `rtfd/Workspace`)
+- **Scenes & Menus (`RTFDApp`)**: Single main `Window("rtfd")` (`NavigationSplitView`), native macOS `Settings` (`⌘,`), and `Window("Acknowledgements")` displaying bundled MIT/BSD notices. `WindowDocumentStateBridge` synchronizes `NSWindow.isDocumentEdited` (close-button dirty dot & Window-menu bullet) and `NSWindow.representedURL` (titlebar proxy icon & `⌘`-click path menu), paired with `.navigationTitle` / `.navigationSubtitle` (`"Edited"` / `"Edited — Conflict"`) and native close-slot tab dirty dots in `DocumentTabBarView`.
+- **`WorkspaceStore`**: Lean `@MainActor @Observable` coordinator owning project records (kept sorted in-place), security-scoped bookmarks, workspace persistence, `TabSession` mutations (`mutateActiveSession`), `NSOpenPanel`/`NSSavePanel` coordination, and `AppPreferences`.
+- **`DocumentSyncController`**: Dedicated `@MainActor @Observable` owner of in-memory `DocumentBuffer`s (tracking `lastSyncedText` via Swift copy-on-write so undo-to-clean clears unsaved state immediately), lazy off-main-actor loading, 1.5s debounced off-main-actor auto-save, `FSEvents` external-change verification, conflict resolution, and **clean-buffer eviction** for inactive projects on project switch.
+- **`ProjectExplorerController`**: Dedicated `@MainActor @Observable` owner of the active project's filtered tree, folder expansion state, `sessionPinnedEmptyFolders`, `ProjectFileWatcher` lifecycle, debounced tree refreshes, and Explorer file/folder CRUD.
 
-### 3. Markdown Subsystem (v1)
+### 3. Project Explorer & Live Filesystem Watching (`rtfd/Explorer`)
+- **`ExplorerPaneView` & `NameEntrySheet`**: Alphabetical single-active-project accordion with dividers, recursive disclosure tree, missing-folder recovery, Trash confirmation alert, and reusable creation/rename sheet with dynamic File Type picker.
+- **`ProjectFileWatcher`**: Top-level nonisolated `FSEventStream` (`0.25s` coalesced latency on a background utility `DispatchQueue`, retained via `FSEventStreamContext` `retain`/`release` callbacks) that filters hidden and dependency paths off the main actor before dispatching batches back to `@MainActor`.
 
-#### Raw Text Editor
-- AppKit `NSTextView` wrapped in `NSViewRepresentable` for responsive editing, standard macOS text shortcuts, undo/redo, and the native macOS Find Bar (`Cmd+F`).
+### 4. Markdown Subsystem (`rtfd/Markdown`, `rtfd/Resources/Renderer.bundle`)
 
-#### Formatted Viewer (Bundled Local `WKWebView`)
-- **Rendering Stack**:
-  - Renders Markdown into styled local HTML matching macOS system light/dark mode (`prefers-color-scheme` + HIG typography/colors) and adapting fluidly to pane width.
-  - Bundles all rendering assets locally inside the app bundle (zero CDN dependencies): Markdown/GFM + YAML frontmatter parser (Swift-side `swift-markdown` or bundled JS renderer), syntax highlighter, **KaTeX** (LaTeX math), and **Mermaid** (diagrams).
-- **Content Security Policy & Asset Serving**:
-  - Serves bundled JS/CSS assets and local project images via a custom `WKURLSchemeHandler` (e.g., `rtfd-asset://`) constrained strictly to the app bundle and the active project's security-scoped root.
-  - Enforces a strict Content Security Policy (CSP) allowing `img-src 'self' rtfd-asset: https: data:` while blocking remote scripts, stylesheets, fonts, frames, and `fetch`/`XHR` calls.
-  - Intercepts link clicks (`WKNavigationDelegate`):
-    - Relative links to local supported documents resolve against the current file's directory and open/focus a tab in `rtfd`.
-    - External `http://` / `https://` links are handed off to the default macOS browser via `NSWorkspace.shared.open(_:)`.
-- **Memory & CPU Optimization for `WKWebView`**:
-  - Reuses a **single `WKWebView`** instance for the active formatted tab rather than allocating one `WKWebView` per open tab, swapping rendered document content and restoring per-tab scroll position on tab switch.
-- **Find in Formatted View**:
-  - Integrates `Cmd+F` using `WKWebView.find(_:configuration:)` with a native SwiftUI/AppKit find bar overlay.
+#### Raw Text Editor (`MarkdownTextEditorView` & `RTFDTextView`)
+- AppKit `RTFDTextView` (`NSTextView` subclass) wrapped in `NSViewRepresentable` with monospace typography, disabled smart substitutions (preserving Markdown syntax), per-tab undo isolation, native macOS Find Bar (`⌘F`), and `EditorNavigationRequest` jump/scroll handling for **"Edit Here"**.
+- Integrates `ViKeyEngine` when `preferences.viKeybindingsEnabled` is enabled, rendering a block cursor in Normal/Visual modes and a subtle native bottom status bar (`NORMAL` / `INSERT` / `VISUAL` / `/search`), starting in Normal mode generally and Insert mode on **"Edit Here"**.
+
+#### Formatted Viewer (`ReusableMarkdownWebViewController`, `RTFDWebView`, `RTFDAssetSchemeHandler`)
+- **Single Reused `RTFDWebView` & Deferred Boot**: Reuses one `WKWebView` subclass across all formatted tabs and defers loading `rtfd-asset://bundle/index.html` until the first formatted render. `MarkdownFormattedView` coalesces updates via a single `RenderTrigger`, and `RenderKey` uses zero-copy UTF-8 `SHA-256` hashing.
+- **Bundled Local Rendering Stack (`Renderer.bundle`)**:
+  - `marked` v15.0.7 (configured once at boot), `highlight.js` v11.11.1 (skipping `highlightAuto` on unlabeled code blocks), `KaTeX` v0.16.21 (+ 20 local WOFF2 fonts, O(1) early return for non-math docs), and **`Mermaid` v11.4.1 lazy-loaded dynamically** only when a document contains `.mermaid` blocks.
+  - Stamps `data-rtfd-offset` / `data-rtfd-length` onto top-level blocks during render and exposes `window.rtfdLocateClick(x, y)` (for **Edit Here**) and `window.rtfdViScroll(command)` (for formatted-view vi navigation).
+- **Strict CSP & Single-Source-of-Truth Asset Serving**:
+  - CSP: `default-src 'none'; script-src rtfd-asset:; style-src rtfd-asset: 'unsafe-inline'; font-src rtfd-asset:; img-src rtfd-asset: https: data:;`
+  - `RTFDAssetSchemeHandler` serves `rtfd-asset://bundle/...` from `Renderer.bundle` and resolves `rtfd-asset://project/?ref=...` local images strictly inside the active security-scoped project root via `MarkdownPathResolver`.
+- **Context Menu, Link Routing & Search**:
+  - `RTFDWebView.willOpenMenu(_:with:)` inserts **Edit Here** at the top of the native context menu while preserving useful standard items (*Copy*, *Look Up*, etc.) and stripping browser-only items (*Reload*).
+  - Relative document links open/refocus tabs in `rtfd` (with `#fragment` scrolling); `http(s)://` / `mailto:` links open via `NSWorkspace.shared.open(_:)`.
+  - In-document search (`⌘F`, or `/` in vi mode) uses `WKWebView.find(_:configuration:)` with a lightweight floating macOS find bar overlay.
 
 #### Auto-Save & External Conflict Safety Protocol
-Designed specifically for concurrent edits by the user and agentic coding tools:
-1. **Disk Snapshot Tracking**: Each open document records its last-synced `(mtime, fileSize, sha256Hash)` upon load or save.
-2. **Debounced Auto-Save**: Editing marks the in-memory buffer dirty and schedules an auto-save timer (1–2s debounce), also triggered on tab switch, project switch, or window resign/close.
-3. **Pre-Write Verification**: Before writing, `rtfd` compares current disk metadata/hash against the last-synced snapshot:
-   - **Match (no external change)**: Atomically writes the file, updates the last-synced snapshot, and records a brief self-write guard so the file watcher ignores its own write event.
-   - **Mismatch (external change occurred while user had unsaved edits)**: Aborts auto-save, pauses further auto-saves for this tab, and presents a conflict prompt (**Reload from Disk** vs. **Keep Local Changes**).
-4. **External Change Notification (`FSEvents` / `DispatchSource`)**:
-   - Checks disk metadata/hash against last-synced snapshot (ignoring self-writes).
-   - If the in-memory buffer is **clean**: silently reloads the file content and refreshes the active text/formatted view while preserving scroll position where possible.
-   - If the in-memory buffer is **dirty**: triggers the conflict prompt (**Reload from Disk** vs. **Keep Local Changes**).
+1. **Disk Snapshot Tracking**: Each loaded document records `(mtime, fileSize, sha256Hex)` via `DocumentSyncEngine`.
+2. **Debounced & Explicit Save**: Edits schedule a 1.5s off-main-actor auto-save; tab/project switches, source toggles, close, and app resign/terminate flush synchronously. `File > Save` (`⌘S`) triggers an immediate save or surfaces a conflict resolution alert if a conflict is active.
+3. **Pre-Write Verification**: Compares live disk snapshot against `lastSyncedSnapshot` before writing—never silently overwriting external edits. Writes record a 1.5s self-write guard.
+4. **External Change Evaluation (`FSEvents`)**: Runs off `@MainActor` (with a fast-path `(fileSize, mtime)` skip for unaffected open tabs on broader structural repo events). Clean buffers auto-reload seamlessly; dirty buffers pause auto-save and display `DocumentConflictBannerView`.
 
-### 4. PDF Subsystem (v2)
+### 5. PDF Subsystem (v2 Planned)
 - Built on Apple `PDFKit` (`PDFView` / `PDFDocument`) for hardware-accelerated rendering, smooth zooming, text selection, and native in-document search.
-- **Embedded PDF Annotations**:
-  - Highlights and notes are written as standard `PDFAnnotation` objects directly into the `PDFDocument` and saved back to the `.pdf` file.
-  - Bookmarks are persisted via standard PDF outline entries (`PDFOutline`) / PDF-embedded bookmarks in the `.pdf` file.
-  - Shares the same external-change safety check before writing back to disk.
+- Highlights and notes saved as standard `PDFAnnotation` objects and bookmarks as `PDFOutline` entries directly inside the `.pdf` file, sharing `DocumentSyncEngine`'s pre-write safety check.

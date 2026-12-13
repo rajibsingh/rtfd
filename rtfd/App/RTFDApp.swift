@@ -10,10 +10,13 @@ struct RTFDApp: App {
         Window("rtfd", id: "main") {
             ContentView(store: store)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
-                    store.saveActiveTabIfDirty()
+                    store.saveAllDirtyTabs()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    store.saveActiveTabIfDirty()
+                    store.saveAllDirtyTabs()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+                    store.saveAllDirtyTabs()
                 }
         }
         .defaultSize(width: 1120, height: 740)
@@ -44,7 +47,13 @@ struct RTFDApp: App {
                     store.saveActiveTabNow()
                 }
                 .keyboardShortcut("s", modifiers: [.command])
-                .disabled(store.activeBuffer?.isDirty != true)
+                .disabled(!store.canSaveActiveDocument)
+
+                Button("Save As…") {
+                    store.presentSaveAsPanel()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(!store.canSaveActiveDocument)
             }
 
             CommandGroup(after: .textEditing) {
@@ -83,6 +92,10 @@ struct RTFDApp: App {
                 .keyboardShortcut("]", modifiers: [.command, .shift])
                 .disabled((store.activeSession?.openTabs.count ?? 0) < 2)
             }
+        }
+
+        Settings {
+            SettingsView(preferences: store.preferences)
         }
 
         Window("Acknowledgements", id: "acknowledgements") {

@@ -11,6 +11,16 @@ struct ContentView: View {
         } detail: {
             DocumentDetailPaneView(store: store)
         }
+        .navigationTitle(store.windowTitle)
+        .navigationSubtitle(store.windowSubtitle)
+        .background(
+            WindowDocumentStateBridge(
+                isDocumentEdited: store.isWindowDocumentEdited,
+                representedURL: store.activeDocumentProxyURL
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        )
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {
@@ -31,6 +41,34 @@ struct ContentView: View {
                 .frame(width: 160)
                 .disabled(!store.canToggleSourceView)
                 .help("Toggle Formatted / Raw Text View (⌘/)")
+            }
+        }
+        .alert(
+            "Resolve File Conflict Before Saving",
+            isPresented: Binding(
+                get: { store.pendingConflictSaveAlertTabID != nil },
+                set: { if !$0 { store.pendingConflictSaveAlertTabID = nil } }
+            ),
+            presenting: store.pendingConflictSaveAlertTabID
+        ) { tabID in
+            let isDeleted = store.syncController.buffers[tabID]?.conflict == .deletedOnDisk
+            Button(isDeleted ? "Discard & Close" : "Reload from Disk", role: isDeleted ? .destructive : nil) {
+                store.pendingConflictSaveAlertTabID = nil
+                store.resolveConflictByReloading(tabID: tabID)
+            }
+            Button(isDeleted ? "Save Local Copy" : "Keep Local Changes") {
+                store.pendingConflictSaveAlertTabID = nil
+                store.resolveConflictByKeepingLocal(tabID: tabID)
+            }
+            Button("Cancel", role: .cancel) {
+                store.pendingConflictSaveAlertTabID = nil
+            }
+        } message: { tabID in
+            let isDeleted = store.syncController.buffers[tabID]?.conflict == .deletedOnDisk
+            if isDeleted {
+                Text("This file was deleted on disk while you had unsaved edits. Save your local copy to recreate it, or discard your changes.")
+            } else {
+                Text("This file was modified on disk by another tool while you had unsaved edits. Choose whether to reload the disk version or overwrite it with your local changes.")
             }
         }
     }
@@ -111,6 +149,9 @@ private struct ActiveDocumentContentView: View {
                                 text: buffer.text,
                                 externalRevision: buffer.externalRevision,
                                 findTriggerNonce: store.findTriggerNonce,
+                                viKeybindingsEnabled: store.preferences.viKeybindingsEnabled,
+                                navigationRequest: store.pendingEditorNavigation,
+                                onConsumeNavigation: { store.consumeEditorNavigation(id: $0) },
                                 onTextChange: { newText in
                                     store.updateBufferText(newText, for: tab.id)
                                 }
@@ -123,7 +164,8 @@ private struct ActiveDocumentContentView: View {
                                 externalRevision: buffer.externalRevision,
                                 documentRelativePath: tab.relativePath,
                                 projectRootURL: store.activeProjectURL,
-                                findTriggerNonce: store.findTriggerNonce
+                                findTriggerNonce: store.findTriggerNonce,
+                                viKeybindingsEnabled: store.preferences.viKeybindingsEnabled
                             )
                         }
                     }

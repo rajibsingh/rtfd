@@ -14,7 +14,7 @@ struct NamePromptState: Identifiable {
 
     var title: String {
         switch mode {
-        case .newFile: "New Markdown File"
+        case .newFile: "New File"
         case .newFolder: "New Folder"
         case .rename(let node): node.isDirectory ? "Rename Folder" : "Rename File"
         }
@@ -34,20 +34,44 @@ struct NamePromptState: Identifiable {
         case .rename: "Rename"
         }
     }
+
+    var isNewFile: Bool {
+        if case .newFile = mode { return true }
+        return false
+    }
 }
 
 struct NameEntrySheet: View {
     let prompt: NamePromptState
-    let onSubmit: (String) -> Void
+    let creatableFormats: [any DocumentFormat]
+    let onSubmit: (_ name: String, _ formatID: String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
+    @State private var selectedFormatID: String
     @FocusState private var isTextFieldFocused: Bool
 
-    init(prompt: NamePromptState, onSubmit: @escaping (String) -> Void) {
+    init(
+        prompt: NamePromptState,
+        creatableFormats: [any DocumentFormat],
+        onSubmit: @escaping (_ name: String, _ formatID: String?) -> Void
+    ) {
         self.prompt = prompt
+        self.creatableFormats = creatableFormats
         self.onSubmit = onSubmit
         self._text = State(initialValue: prompt.initialText)
+        self._selectedFormatID = State(initialValue: creatableFormats.first?.id ?? "markdown")
+    }
+
+    private var selectedFormat: (any DocumentFormat)? {
+        creatableFormats.first { $0.id == selectedFormatID } ?? creatableFormats.first
+    }
+
+    private var effectivePlaceholder: String {
+        if prompt.isNewFile, let ext = selectedFormat?.defaultExtension, !ext.isEmpty {
+            return "e.g. notes.\(ext)"
+        }
+        return prompt.placeholder
     }
 
     var body: some View {
@@ -55,7 +79,17 @@ struct NameEntrySheet: View {
             Text(prompt.title)
                 .font(.headline)
 
-            TextField(prompt.placeholder, text: $text)
+            if prompt.isNewFile && !creatableFormats.isEmpty {
+                Picker("File Type", selection: $selectedFormatID) {
+                    ForEach(creatableFormats, id: \.id) { format in
+                        Text("\(format.displayName) (.\(format.defaultExtension))")
+                            .tag(format.id)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+
+            TextField(effectivePlaceholder, text: $text)
                 .textFieldStyle(.roundedBorder)
                 .focused($isTextFieldFocused)
                 .onSubmit(submit)
@@ -73,7 +107,7 @@ struct NameEntrySheet: View {
             }
         }
         .padding(20)
-        .frame(width: 340)
+        .frame(width: 360)
         .onAppear {
             isTextFieldFocused = true
         }
@@ -82,7 +116,7 @@ struct NameEntrySheet: View {
     private func submit() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        onSubmit(trimmed)
+        onSubmit(trimmed, prompt.isNewFile ? selectedFormatID : nil)
         dismiss()
     }
 }

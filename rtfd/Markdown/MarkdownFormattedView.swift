@@ -2,8 +2,8 @@ import RTFDCore
 import SwiftUI
 import WebKit
 
-/// Hosts the single reusable `WKWebView` for formatted Markdown viewing,
-/// along with a lightweight native macOS find bar overlay triggered by `Cmd+F`.
+/// Hosts the single reusable `RTFDWebView` for formatted Markdown viewing,
+/// along with a lightweight native macOS find bar overlay triggered by `Cmd+F` or `/` (in vi mode).
 struct MarkdownFormattedView: View {
     private struct RenderTrigger: Equatable {
         let tabID: UUID
@@ -20,6 +20,7 @@ struct MarkdownFormattedView: View {
     let documentRelativePath: String
     let projectRootURL: URL?
     let findTriggerNonce: Int
+    let viKeybindingsEnabled: Bool
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -59,7 +60,12 @@ struct MarkdownFormattedView: View {
         }
         .onAppear {
             lastHandledFindNonce = findTriggerNonce
+            controller.setViModeEnabled(viKeybindingsEnabled)
+            wireViCallbacks()
             renderCurrentDocument()
+        }
+        .onChange(of: viKeybindingsEnabled) { _, newValue in
+            controller.setViModeEnabled(newValue)
         }
         .onChange(of: renderTrigger) { oldValue, newValue in
             renderCurrentDocument()
@@ -70,14 +76,28 @@ struct MarkdownFormattedView: View {
         .onChange(of: findTriggerNonce) { _, newValue in
             guard newValue != lastHandledFindNonce else { return }
             lastHandledFindNonce = newValue
-            withAnimation(.easeOut(duration: 0.14)) {
-                isFindBarVisible = true
-            }
-            isFindFieldFocused = true
+            showFindBar()
         }
         .onChange(of: findQuery) { _, newValue in
             controller.find(newValue, backwards: false)
         }
+    }
+
+    private func wireViCallbacks() {
+        controller.onViOpenSearch = {
+            showFindBar()
+        }
+        controller.onViSearchStep = { forward in
+            guard !findQuery.isEmpty else { return }
+            controller.find(findQuery, backwards: !forward)
+        }
+    }
+
+    private func showFindBar() {
+        withAnimation(.easeOut(duration: 0.14)) {
+            isFindBarVisible = true
+        }
+        isFindFieldFocused = true
     }
 
     private func renderCurrentDocument() {
@@ -96,17 +116,19 @@ struct MarkdownFormattedView: View {
         }
         isFindFieldFocused = false
         controller.clearFindSelection()
+        // Return focus to the WebView so vi scrolling (`j`/`k`/`gg`/`G`/`n`/`N`) resumes immediately
+        controller.webView.window?.makeFirstResponder(controller.webView)
     }
 }
 
 private struct ReusableWebViewHost: NSViewRepresentable {
-    let webView: WKWebView
+    let webView: RTFDWebView
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> RTFDWebView {
         webView
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: RTFDWebView, context: Context) {}
 }
 
 private struct FormattedFindBarView: View {

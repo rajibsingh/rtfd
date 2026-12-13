@@ -17,11 +17,18 @@ struct DocumentBuffer: Equatable, Sendable {
     var externalRevision: Int
     /// Last snapshot known to be synchronized with disk (used for pre-write verification & external change checks).
     var lastSyncedSnapshot: FileSnapshot?
+    /// Last text known to be synchronized with disk (shares copy-on-write storage with `text` when clean,
+    /// allowing undo back to saved content to clear unsaved indicators immediately without rewriting disk).
+    var lastSyncedText: String?
     /// Non-nil when an external edit/deletion conflicts with unsaved local edits (pauses auto-save).
     var conflict: DocumentConflict?
 
     var hasConflict: Bool {
         conflict != nil
+    }
+
+    var hasUnsavedChanges: Bool {
+        isLoaded && (isDirty || hasConflict)
     }
 
     init(
@@ -31,6 +38,7 @@ struct DocumentBuffer: Equatable, Sendable {
         loadError: String? = nil,
         externalRevision: Int = 0,
         lastSyncedSnapshot: FileSnapshot? = nil,
+        lastSyncedText: String? = nil,
         conflict: DocumentConflict? = nil
     ) {
         self.text = text
@@ -39,6 +47,7 @@ struct DocumentBuffer: Equatable, Sendable {
         self.loadError = loadError
         self.externalRevision = externalRevision
         self.lastSyncedSnapshot = lastSyncedSnapshot
+        self.lastSyncedText = lastSyncedText
         self.conflict = conflict
     }
 }

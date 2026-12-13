@@ -59,9 +59,9 @@
     const tokens = [];
     const chunks = [];
 
-    function stash(tex, displayMode) {
+    function stash(tex, displayMode, rawOriginal) {
       const id = `RTFDMATHTOKEN${tokens.length}END`;
-      tokens.push({ id, tex: tex.trim(), displayMode });
+      tokens.push({ id, tex: tex.trim(), displayMode, rawOriginal });
       return id;
     }
 
@@ -110,7 +110,8 @@
         const endIdx = markdown.indexOf("$$", i + 2);
         if (endIdx !== -1) {
           flushLiteral(i);
-          chunks.push("\n\n" + stash(markdown.slice(i + 2, endIdx), true) + "\n\n");
+          const rawOrig = markdown.slice(i, endIdx + 2);
+          chunks.push("\n\n" + stash(markdown.slice(i + 2, endIdx), true, rawOrig) + "\n\n");
           i = endIdx + 2;
           literalStart = i;
           continue;
@@ -122,7 +123,8 @@
         const endIdx = markdown.indexOf("\\]", i + 2);
         if (endIdx !== -1) {
           flushLiteral(i);
-          chunks.push("\n\n" + stash(markdown.slice(i + 2, endIdx), true) + "\n\n");
+          const rawOrig = markdown.slice(i, endIdx + 2);
+          chunks.push("\n\n" + stash(markdown.slice(i + 2, endIdx), true, rawOrig) + "\n\n");
           i = endIdx + 2;
           literalStart = i;
           continue;
@@ -134,7 +136,8 @@
         const endIdx = markdown.indexOf("\\)", i + 2);
         if (endIdx !== -1) {
           flushLiteral(i);
-          chunks.push(stash(markdown.slice(i + 2, endIdx), false));
+          const rawOrig = markdown.slice(i, endIdx + 2);
+          chunks.push(stash(markdown.slice(i + 2, endIdx), false, rawOrig));
           i = endIdx + 2;
           literalStart = i;
           continue;
@@ -165,7 +168,8 @@
         }
         if (found !== -1 && found > i + 1) {
           flushLiteral(i);
-          chunks.push(stash(markdown.slice(i + 1, found), false));
+          const rawOrig = markdown.slice(i, found + 1);
+          chunks.push(stash(markdown.slice(i + 1, found), false, rawOrig));
           i = found + 1;
           literalStart = i;
           continue;
@@ -177,6 +181,17 @@
 
     flushLiteral(len);
     return { markdown: chunks.join(""), tokens };
+  }
+
+  function restoreRawTokenText(text, tokens) {
+    if (!tokens || tokens.length === 0) return text;
+    let out = text;
+    for (const token of tokens) {
+      if (out.includes(token.id)) {
+        out = out.replace(token.id, token.rawOriginal);
+      }
+    }
+    return out;
   }
 
   function restoreMathExpressions(html, tokens) {
@@ -240,7 +255,6 @@
         highlighted = escapeHtml(text);
       }
     } else {
-      // Avoid expensive highlightAuto across all grammars for unlabeled blocks (logs, ASCII diagrams)
       highlighted = escapeHtml(text);
     }
 
@@ -251,7 +265,6 @@
   markedRenderer.image = function ({ href, title, text }) {
     let resolvedSrc = (href || "").trim();
     if (resolvedSrc && !/^(https?:|data:|rtfd-asset:)/i.test(resolvedSrc)) {
-      // Delegate relative path resolution and traversal safety to Swift's MarkdownPathResolver
       resolvedSrc = `rtfd-asset://project/?ref=${encodeURIComponent(resolvedSrc)}`;
     }
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
@@ -270,6 +283,164 @@
     breaks: false,
     renderer: markedRenderer
   });
+
+  // Render top-level tokens while stamping exact UTF-16 body offsets onto each block element
+  function buildAnnotatedDocumentFragment(originalMarkdown, safeMarkdown, mathTokens, frontmatter) {
+    const fragment = document.createDocumentFragment();
+
+    const fmHtml = renderFrontmatterHtml(frontmatter);
+    if (fmHtml) {
+      const fmWrap = document.createElement("div");
+      fmWrap.innerHTML = fmHtml;
+      while (fmWrap.firstChild) {
+        fragment.appendChild(fmWrap.firstChild);
+      }
+    }
+
+    const lexerTokens = marked.lexer(safeMarkdown);
+    const links = lexerTokens.links || {};
+    let bodyCursor = 0;
+
+    for (let i = 0; i < lexerTokens.length; i++) {
+      const tok = lexerTokens[i];
+      if (tok.type === "space" || tok.type === "def") {
+        continue;
+      }
+
+      const rawRestored = restoreRawTokenText(tok.raw || "", mathTokens);
+      const trimmedProbe = rawRestored.trimStart();
+      let blockOffset = bodyCursor;
+
+      if (trimmedProbe.length > 0) {
+        const firstLine = trimmedProbe.split("\n")[0];
+        let found = originalMarkdown.indexOf(trimmedProbe, bodyCursor);
+        if (found === -1 && firstLine.length > 0) {
+          found = originalMarkdown.indexOf(firstLine, bodyCursor);
+        }
+        if (found !== -1) {
+          blockOffset = found;
+          bodyCursor = Math.min(originalMarkdown.length, found + Math.max(1, firstLine.length));
+        }
+      }
+
+      const singleList = [tok];
+      singleList.links = links;
+      let blockHtml = marked.parser(singleList);
+      blockHtml = restoreMathExpressions(blockHtml, mathTokens);
+
+      const temp = document.createElement("div");
+      temp.innerHTML = blockHtml;
+      const blockLen = Math.max(1, trimmedProbe.length);
+
+      while (temp.firstChild) {
+        const child = temp.firstChild;
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          child.setAttribute("data-rtfd-offset", String(blockOffset));
+          child.setAttribute("data-rtfd-length", String(blockLen));
+        }
+        fragment.appendChild(child);
+      }
+    }
+
+    return fragment;
+  }
+
+  // Locate the raw Markdown source offset corresponding to a right-click at (clientX, clientY)
+  window.rtfdLocateClick = function (clientX, clientY) {
+    const el = document.elementFromPoint(clientX, clientY);
+    if (el && el.closest(".rtfd-frontmatter")) {
+      return {
+        isFrontmatter: true,
+        isBlockStartOnly: true,
+        blockBodyUTF16Offset: 0,
+        blockBodyUTF16Length: 0,
+        beforeText: "",
+        afterText: ""
+      };
+    }
+
+    let blockEl = el ? el.closest("[data-rtfd-offset]") : null;
+    if (!blockEl) {
+      // Fallback: find the nearest block vertically to the click point
+      const blocks = rootEl.querySelectorAll("[data-rtfd-offset]");
+      let bestDist = Infinity;
+      for (let i = 0; i < blocks.length; i++) {
+        const rect = blocks[i].getBoundingClientRect();
+        const dist = clientY < rect.top ? rect.top - clientY : (clientY > rect.bottom ? clientY - rect.bottom : 0);
+        if (dist < bestDist) {
+          bestDist = dist;
+          blockEl = blocks[i];
+        }
+      }
+    }
+
+    const blockOffset = blockEl ? parseInt(blockEl.getAttribute("data-rtfd-offset") || "0", 10) : 0;
+    const blockLength = blockEl ? parseInt(blockEl.getAttribute("data-rtfd-length") || "0", 10) : 0;
+
+    // Non-text elements (Mermaid, LaTeX math, SVG, images) land cleanly at block start
+    const isNonText = Boolean(
+      el && (
+        el.tagName === "IMG" ||
+        el.tagName === "SVG" ||
+        el.closest(".rtfd-mermaid-block, .rtfd-math-block, .katex, svg")
+      )
+    );
+    if (isNonText || !blockEl) {
+      return {
+        isFrontmatter: false,
+        isBlockStartOnly: true,
+        blockBodyUTF16Offset: blockOffset,
+        blockBodyUTF16Length: blockLength,
+        beforeText: "",
+        afterText: ""
+      };
+    }
+
+    let beforeText = "";
+    let afterText = "";
+    if (document.caretRangeFromPoint) {
+      const range = document.caretRangeFromPoint(clientX, clientY);
+      if (range && range.startContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
+        const full = range.startContainer.textContent || "";
+        const pos = Math.max(0, Math.min(full.length, range.startOffset));
+        beforeText = full.slice(Math.max(0, pos - 28), pos);
+        afterText = full.slice(pos, Math.min(full.length, pos + 28));
+      }
+    }
+
+    return {
+      isFrontmatter: false,
+      isBlockStartOnly: false,
+      blockBodyUTF16Offset: blockOffset,
+      blockBodyUTF16Length: blockLength,
+      beforeText,
+      afterText
+    };
+  };
+
+  // Vi scroll helper for Formatted view navigation
+  window.rtfdViScroll = function (command) {
+    switch (command) {
+      case "down":
+        window.scrollBy({ top: 64, behavior: "instant" });
+        break;
+      case "up":
+        window.scrollBy({ top: -64, behavior: "instant" });
+        break;
+      case "halfDown":
+        window.scrollBy({ top: Math.round(window.innerHeight * 0.5), behavior: "instant" });
+        break;
+      case "halfUp":
+        window.scrollBy({ top: -Math.round(window.innerHeight * 0.5), behavior: "instant" });
+        break;
+      case "top":
+        window.scrollTo({ top: 0, behavior: "instant" });
+        break;
+      case "bottom":
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+        break;
+    }
+  };
 
   // Intercept link clicks cleanly so relative links keep their original un-mutated href
   document.addEventListener("click", function (event) {
@@ -318,10 +489,9 @@
     const fragment = payload.fragment || null;
 
     const { markdown: safeMarkdown, tokens: mathTokens } = extractMathExpressions(markdown);
-    let html = marked.parse(safeMarkdown);
-    html = restoreMathExpressions(html, mathTokens);
+    const docFragment = buildAnnotatedDocumentFragment(markdown, safeMarkdown, mathTokens, frontmatter);
 
-    rootEl.innerHTML = renderFrontmatterHtml(frontmatter) + html;
+    rootEl.replaceChildren(docFragment);
 
     // Lazy-load and execute Mermaid only when the document actually contains Mermaid blocks
     const mermaidNodes = rootEl.querySelectorAll(".mermaid");

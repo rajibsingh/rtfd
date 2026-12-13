@@ -9,6 +9,7 @@ import RTFDCore
 @Observable
 final class WorkspaceStore {
     let formatRegistry: DocumentFormatRegistry
+    let preferences: AppPreferences
     let explorerController: ProjectExplorerController
     let syncController: DocumentSyncController
     let formattedWebViewController: ReusableMarkdownWebViewController
@@ -26,13 +27,19 @@ final class WorkspaceStore {
 
     /// Incremented to trigger the active viewer/editor find bar (`Cmd+F`).
     var findTriggerNonce: Int = 0
+    /// Pending cursor jump & mode request triggered by formatted-preview "Edit Here".
+    var pendingEditorNavigation: EditorNavigationRequest?
+    /// Non-nil when the user invokes `File > Save` (`⌘S`) on a tab with an unresolved external conflict.
+    var pendingConflictSaveAlertTabID: UUID?
     var userErrorMessage: String?
 
     init(
         formatRegistry: DocumentFormatRegistry = .v1Default,
+        preferences: AppPreferences = AppPreferences(),
         persistenceURL: URL? = nil
     ) {
         self.formatRegistry = formatRegistry
+        self.preferences = preferences
         self.explorerController = ProjectExplorerController(formatRegistry: formatRegistry)
         self.syncController = DocumentSyncController()
         self.formattedWebViewController = ReusableMarkdownWebViewController()
@@ -41,6 +48,9 @@ final class WorkspaceStore {
 
         self.formattedWebViewController.onOpenLocalDocument = { [weak self] relativePath, fragment in
             self?.openLinkedLocalDocument(relativePath: relativePath, fragment: fragment)
+        }
+        self.formattedWebViewController.onEditHere = { [weak self] tabID, hit in
+            self?.handleEditHere(tabID: tabID, hit: hit)
         }
 
         loadPersistedWorkspace()
@@ -98,6 +108,52 @@ final class WorkspaceStore {
 
     var canToggleSourceView: Bool { activeTab != nil }
     var canCloseActiveTab: Bool { activeTab != nil }
+
+    var canSaveActiveDocument: Bool {
+        guard let activeTab,
+              let buffer = syncController.buffers[activeTab.id],
+              buffer.isLoaded,
+              buffer.loadError == nil
+        else { return false }
+        return true
+    }
+
+    /// Drives the standard macOS window close-button dirty dot (`NSWindow.isDocumentEdited`)
+    /// and Window menu unsaved bullet whenever any open buffer has unsaved edits or a conflict.
+    var isWindowDocumentEdited: Bool {
+        syncController.hasAnyUnsavedBuffer
+    }
+
+    /// Drives the standard macOS titlebar document proxy icon and `⌘`-click folder path menu.
+    var activeDocumentProxyURL: URL? {
+        guard let activeTab,
+              let rootURL = activeProjectURL,
+              activeBuffer?.conflict != .deletedOnDisk
+        else { return nil }
+        return rootURL.appendingPathComponent(activeTab.relativePath)
+    }
+
+    var windowTitle: String {
+        if let activeTab {
+            return activeTab.title
+        }
+        if let activeProject {
+            return activeProject.displayName
+        }
+        return "rtfd"
+    }
+
+    /// Standard macOS titlebar subtitle (`Edited`) when the active document has unsaved changes.
+    var windowSubtitle: String {
+        guard let buffer = activeBuffer, buffer.isLoaded else { return "" }
+        if buffer.hasConflict {
+            return "Edited — Conflict"
+        }
+        if buffer.isDirty {
+            return "Edited"
+        }
+        return ""
+    }
 
     // MARK: - Persistence & Restoration
 
@@ -514,8 +570,102 @@ final class WorkspaceStore {
         )
     }
 
+    /// Flushes all dirty, non-conflicted open tabs across projects (used on resign, window close, and terminate).
+    func saveAllDirtyTabs() {
+        for (projectID, session) in sessions {
+            guard let rootURL = resolvedProjectURLs[projectID] else { continue }
+            for tab in session.openTabs {
+                guard let buffer = syncController.buffers[tab.id],
+                      buffer.isLoaded,
+                      buffer.isDirty,
+                      !buffer.hasConflict
+                else { continue }
+                syncController.saveIfDirtySync(
+                    tabID: tab.id,
+                    fileURL: rootURL.appendingPathComponent(tab.relativePath),
+                    title: tab.title,
+                    onError: { [weak self] in self?.userErrorMessage = $0 }
+                )
+            }
+        }
+    }
+
     func saveActiveTabNow() {
+        guard let activeTab else { return }
+        if syncController.buffers[activeTab.id]?.hasConflict == true {
+            pendingConflictSaveAlertTabID = activeTab.id
+            return
+        }
         saveActiveTabIfDirty()
+    }
+
+    func presentSaveAsPanel() {
+        guard let activeTab,
+              let buffer = syncController.buffers[activeTab.id],
+              buffer.isLoaded,
+              buffer.loadError == nil
+        else { return }
+
+        let panel = NSSavePanel()
+        panel.title = "Save As"
+        panel.prompt = "Save"
+        panel.nameFieldStringValue = activeTab.title
+        panel.canCreateDirectories = true
+
+        if let activeProjectURL {
+            let currentFileURL = activeProjectURL.appendingPathComponent(activeTab.relativePath)
+            panel.directoryURL = currentFileURL.deletingLastPathComponent()
+        }
+
+        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+        let standardizedDest = destinationURL.standardizedFileURL
+
+        do {
+            _ = try DocumentSyncEngine.forceSave(text: buffer.text, to: standardizedDest)
+
+            // If saved inside the active project root with a supported format, open it in a tab and refresh Explorer
+            if let rootURL = activeProjectURL?.standardizedFileURL {
+                let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
+                if standardizedDest.path.hasPrefix(rootPrefix) {
+                    let relativePath = String(standardizedDest.path.dropFirst(rootPrefix.count))
+                    syncController.recordSelfWrite(path: standardizedDest.path)
+                    if formatRegistry.isSupported(standardizedDest) {
+                        explorerController.expandAncestors(of: relativePath, in: activeProjectID ?? UUID())
+                        openFile(relativePath: relativePath, defaultViewMode: activeTab.viewMode)
+                    }
+                    refreshActiveProjectTree()
+                }
+            }
+        } catch {
+            userErrorMessage = "Could not save copy to \"\(destinationURL.lastPathComponent)\": \(error.localizedDescription)"
+        }
+    }
+
+    func handleEditHere(tabID: UUID, hit: PreviewClickHit) {
+        guard let activeProjectID,
+              var session = sessions[activeProjectID],
+              let index = session.openTabs.firstIndex(where: { $0.id == tabID }),
+              let buffer = syncController.buffers[tabID],
+              buffer.isLoaded
+        else { return }
+
+        let targetOffset = MarkdownSourceMapper.resolveUTF16Offset(in: buffer.text, hit: hit)
+        session.activeTabID = tabID
+        session.openTabs[index].viewMode = .rawText
+        sessions[activeProjectID] = session
+        persistWorkspace()
+
+        pendingEditorNavigation = EditorNavigationRequest(
+            tabID: tabID,
+            utf16Offset: targetOffset,
+            enterViInsertMode: true
+        )
+    }
+
+    func consumeEditorNavigation(id: UUID) {
+        if pendingEditorNavigation?.id == id {
+            pendingEditorNavigation = nil
+        }
     }
 
     func resolveConflictByReloading(tabID: UUID) {
@@ -555,10 +705,11 @@ final class WorkspaceStore {
 
     // MARK: - Explorer CRUD Forwarding
 
-    func createMarkdownFile(named rawName: String, inParentRelativePath parentRelativePath: String) {
+    func createFile(named rawName: String, formatID: String?, inParentRelativePath parentRelativePath: String) {
         guard let activeProjectID, let rootURL = activeProjectURL else { return }
-        switch explorerController.createMarkdownFile(
+        switch explorerController.createFile(
             named: rawName,
+            formatID: formatID,
             inParentRelativePath: parentRelativePath,
             projectID: activeProjectID,
             rootURL: rootURL
