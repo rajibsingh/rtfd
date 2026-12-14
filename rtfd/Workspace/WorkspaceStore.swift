@@ -163,6 +163,7 @@ final class WorkspaceStore {
             projects = snapshot.projects
             sortProjectsInPlace()
             sessions = snapshot.sessions
+            explorerController.restoreExpandedFolders(from: snapshot.expandedFolders)
 
             var didRefreshAnyBookmark = false
             for index in projects.indices {
@@ -223,10 +224,12 @@ final class WorkspaceStore {
     }
 
     func persistWorkspace() {
+        let validProjectIDs = Set(projects.map(\.id))
         let snapshot = WorkspaceSnapshot(
             projects: projects,
             activeProjectID: activeProjectID,
-            sessions: sessions
+            sessions: sessions,
+            expandedFolders: explorerController.persistedExpandedFolders(forProjectIDs: validProjectIDs)
         )
         do {
             try persistence.save(snapshot)
@@ -375,12 +378,20 @@ final class WorkspaceStore {
             for: projectID,
             rootURL: activeProjectURL,
             isStillActive: { [weak self] in self?.activeProjectID == projectID },
+            onExpandedFoldersPruned: { [weak self] in
+                self?.persistWorkspace()
+            },
             onError: { [weak self] message in
                 if let projectID {
                     self?.projectErrors[projectID] = message
                 }
             }
         )
+    }
+
+    func toggleFolderExpanded(_ relativePath: String, in projectID: UUID) {
+        explorerController.toggleFolderExpanded(relativePath, in: projectID)
+        persistWorkspace()
     }
 
     private func updateActiveProjectFileWatcher() {
@@ -732,6 +743,7 @@ final class WorkspaceStore {
             rootURL: rootURL
         ) {
         case .success:
+            persistWorkspace()
             refreshActiveProjectTree()
         case .failure(let error):
             userErrorMessage = error.text

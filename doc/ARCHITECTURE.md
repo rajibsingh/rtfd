@@ -32,13 +32,13 @@ Because `rtfd` targets the **Mac App Store**:
   - When a user adds or relinks a project root via `NSOpenPanel`, `rtfd` preserves the original security-scoped `URL` and stores an app-scoped bookmark (`URL.bookmarkData(options: .withSecurityScope)`).
   - On app launch, bookmarks are resolved, refreshed if stale, and activated (`startAccessingSecurityScopedResource()`), with clean `stopAccessingSecurityScopedResource()` teardown on project removal.
 - **Persisted Workspace & Preferences State**:
-  - `WorkspacePersistence` (`RTFDCore`) atomically writes `workspace.json` in Application Support containing added project roots (sorted in-place alphabetically in `WorkspaceStore`), `activeProjectID`, and per-project `TabSession` state (`openTabs` as project-relative paths, `activeTabID`, per-tab `viewMode`). Missing files are pruned gracefully on restore.
+  - `WorkspacePersistence` (`RTFDCore`) atomically writes `workspace.json` in Application Support containing added project roots (sorted in-place alphabetically in `WorkspaceStore`), `activeProjectID`, per-project `TabSession` state (`openTabs` as project-relative paths, `activeTabID`, per-tab `viewMode`), and per-project `expandedFolders` (sorted, deduplicated, omitting empty sets/ephemeral empty folders/removed projects, and pruned against the live filtered tree on scan). Missing files are pruned gracefully on restore.
   - `AppPreferences` persists user preferences (such as `viKeybindingsEnabled`) in `UserDefaults`.
 
 ## Modular Component Architecture
 
 ### 1. `RTFDCore` Swift Package (`Packages/RTFDCore`)
-Pure, platform-independent Swift 6 library with headless unit tests (34 tests across 13 suites):
+Pure, platform-independent Swift 6 library with headless unit tests (37 tests across 13 suites):
 - `DocumentFormat` & `DocumentFormatRegistry`: extensible format registry exposing `supportedExtensions`, `defaultExtension`, `canCreateNew`, and `creatableFormats`.
 - `WorkspaceModels` & `WorkspacePersistence`: `ProjectRecord`, `DocumentTab`, `TabSession` (open/refocus, close, rename/delete path sync, tab cycling, duplicate-filename disambiguation), and versioned JSON snapshot persistence.
 - `RelativePathUtilities`: shared pure-Swift path validation, ancestor generation, prefix rebasing, and basename slicing.

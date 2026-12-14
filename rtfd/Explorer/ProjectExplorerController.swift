@@ -14,7 +14,7 @@ final class ProjectExplorerController {
     var activeProjectTree: [ExplorerNode] = []
     var isLoadingTree = false
 
-    /// Per-project expanded subfolder relative paths (in-memory for current session).
+    /// Per-project expanded subfolder relative paths (persisted across launches via `WorkspaceSnapshot`).
     var expandedFolders: [UUID: Set<String>] = [:]
     /// Newly created empty folders pinned visible for the current session only.
     var sessionPinnedEmptyFolders: [UUID: Set<String>] = [:]
@@ -34,6 +34,7 @@ final class ProjectExplorerController {
         for projectID: UUID?,
         rootURL: URL?,
         isStillActive: @escaping @MainActor () -> Bool,
+        onExpandedFoldersPruned: @escaping @MainActor () -> Void,
         onError: @escaping @MainActor (String) -> Void
     ) {
         treeScanTask?.cancel()
@@ -55,6 +56,9 @@ final class ProjectExplorerController {
                 self.activeProjectTree = nodes
                 self.isLoadingTree = false
                 self.cleanupFulfilledPinnedFolders(for: projectID, nodes: nodes, rootURL: rootURL)
+                if self.pruneExpandedFolders(for: projectID, against: nodes) {
+                    onExpandedFoldersPruned()
+                }
             } catch {
                 guard !Task.isCancelled, let self, isStillActive() else { return }
                 self.activeProjectTree = []
@@ -89,7 +93,29 @@ final class ProjectExplorerController {
         sessionPinnedEmptyFolders.removeValue(forKey: projectID)
     }
 
-    // MARK: - Folder Expansion
+    // MARK: - Folder Expansion & Persistence
+
+    func restoreExpandedFolders(from persisted: [UUID: [String]]) {
+        var restored: [UUID: Set<String>] = [:]
+        for (projectID, paths) in persisted where !paths.isEmpty {
+            restored[projectID] = Set(paths)
+        }
+        expandedFolders = restored
+    }
+
+    /// Returns a clean, sorted dictionary suitable for `workspace.json`, omitting removed projects,
+    /// empty sets, and ephemeral session-pinned empty folders.
+    func persistedExpandedFolders(forProjectIDs validIDs: Set<UUID>) -> [UUID: [String]] {
+        var result: [UUID: [String]] = [:]
+        for (projectID, paths) in expandedFolders where validIDs.contains(projectID) {
+            let pinnedEmpty = sessionPinnedEmptyFolders[projectID] ?? []
+            let persistable = paths.subtracting(pinnedEmpty)
+            if !persistable.isEmpty {
+                result[projectID] = persistable.sorted()
+            }
+        }
+        return result
+    }
 
     func isFolderExpanded(_ relativePath: String, in projectID: UUID) -> Bool {
         expandedFolders[projectID]?.contains(relativePath) ?? false
@@ -102,7 +128,26 @@ final class ProjectExplorerController {
         } else {
             set.insert(relativePath)
         }
-        expandedFolders[projectID] = set
+        if set.isEmpty {
+            expandedFolders.removeValue(forKey: projectID)
+        } else {
+            expandedFolders[projectID] = set
+        }
+    }
+
+    /// Prunes expanded folder entries that no longer appear in the project's filtered tree.
+    /// Returns `true` if any stale entries were removed.
+    @discardableResult
+    private func pruneExpandedFolders(for projectID: UUID, against nodes: [ExplorerNode]) -> Bool {
+        guard let existing = expandedFolders[projectID], !existing.isEmpty else { return false }
+        let pruned = ExplorerNode.prunedExpandedPaths(existing, in: nodes)
+        guard pruned != existing else { return false }
+        if pruned.isEmpty {
+            expandedFolders.removeValue(forKey: projectID)
+        } else {
+            expandedFolders[projectID] = pruned
+        }
+        return true
     }
 
     func expandAncestors(of relativePath: String, in projectID: UUID) {

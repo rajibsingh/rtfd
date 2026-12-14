@@ -42,6 +42,67 @@ struct WorkspacePersistenceTests {
 
         #expect(loaded == original)
     }
+
+    @Test("Persists expanded folders sorted and deduplicated, omitting empty entries and removed projects")
+    func expandedFoldersRoundTripAndClutterPrevention() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rtfd-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let projectA = ProjectRecord(displayName: "alpha", lastKnownPath: "/tmp/alpha")
+        let projectB = ProjectRecord(displayName: "beta", lastKnownPath: "/tmp/beta")
+        let removedProjectID = UUID()
+
+        let snapshot = WorkspaceSnapshot(
+            projects: [projectA, projectB],
+            activeProjectID: projectA.id,
+            sessions: [projectA.id: TabSession(), projectB.id: TabSession()],
+            expandedFolders: [
+                projectA.id: ["doc/guides", "doc", "doc/guides", ""],
+                projectB.id: [],
+                removedProjectID: ["stale/folder"]
+            ]
+        )
+
+        let fileURL = tempDir.appendingPathComponent("workspace.json")
+        let store = WorkspacePersistence(fileURL: fileURL)
+        try store.save(snapshot)
+
+        let loaded = try store.load()
+        #expect(loaded.expandedFolders == [projectA.id: ["doc", "doc/guides"]])
+
+        // When no project has expanded folders, omit the key completely to keep workspace.json clean
+        let cleanSnapshot = WorkspaceSnapshot(
+            projects: [projectA],
+            activeProjectID: projectA.id,
+            sessions: [projectA.id: TabSession()]
+        )
+        try store.save(cleanSnapshot)
+        let rawJSON = try String(contentsOf: fileURL, encoding: .utf8)
+        #expect(!rawJSON.contains("expandedFolders"))
+    }
+
+    @Test("Decodes legacy workspace.json without expandedFolders cleanly")
+    func legacySnapshotDecodesWithoutExpandedFolders() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rtfd-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let fileURL = tempDir.appendingPathComponent("workspace.json")
+        let legacyJSON = """
+        {
+          "projects": [],
+          "sessions": [],
+          "version": 1
+        }
+        """
+        try legacyJSON.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let loaded = try WorkspacePersistence(fileURL: fileURL).load()
+        #expect(loaded.version == 1)
+        #expect(loaded.expandedFolders.isEmpty)
+    }
 }
 
 @Suite("GitIgnoreMatcher")
@@ -122,6 +183,24 @@ struct FilteredTreeBuilderTests {
         let guidesNode = try #require(docNode.children.first)
         #expect(guidesNode.children.map(\.relativePath) == ["doc/guides/deep"])
         #expect(guidesNode.children.first?.children.map(\.relativePath) == ["doc/guides/deep/SETUP.md"])
+    }
+
+    @Test("Pruning expanded folder paths keeps nested expanded descendants of collapsed parents and removes stale paths")
+    func pruneExpandedFoldersMatchesLiveTree() {
+        let tree: [ExplorerNode] = [
+            ExplorerNode(name: "doc", relativePath: "doc", isDirectory: true, children: [
+                ExplorerNode(name: "guides", relativePath: "doc/guides", isDirectory: true, children: [
+                    ExplorerNode(name: "SETUP.md", relativePath: "doc/guides/SETUP.md", isDirectory: false)
+                ])
+            ]),
+            ExplorerNode(name: "README.md", relativePath: "README.md", isDirectory: false)
+        ]
+
+        // Note: "doc" is collapsed, while "doc/guides" was previously expanded (Finder behavior)
+        let saved: Set<String> = ["doc/guides", "doc/deleted", "README.md"]
+        let pruned = ExplorerNode.prunedExpandedPaths(saved, in: tree)
+
+        #expect(pruned == ["doc/guides"])
     }
 }
 

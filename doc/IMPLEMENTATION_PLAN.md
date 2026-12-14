@@ -10,7 +10,7 @@ This plan translates [PROJECT_VISION.md](PROJECT_VISION.md) and [ARCHITECTURE.md
 rtfd/
 ├── rtfd.xcodeproj                     # macOS SwiftUI app target (App Sandbox enabled, v1.1.0)
 ├── Packages/
-│   └── RTFDCore/                      # Pure Swift 6 package (34 unit tests across 13 suites)
+│   └── RTFDCore/                      # Pure Swift 6 package (37 unit tests across 13 suites)
 │       ├── Package.swift
 │       ├── Sources/RTFDCore/          # DocumentFormat, WorkspaceModels/Persistence, GitIgnoreMatcher,
 │       │                              # FilteredTreeBuilder, RelativePathUtilities, DocumentSyncEngine,
@@ -239,6 +239,11 @@ Following the v1 release and code review pass, all four developer-ergonomics fea
 - [x] Bind native `.navigationTitle` (active filename / project / `rtfd`) and `.navigationSubtitle` (`"Edited"` when dirty, `"Edited — Conflict"` when conflicted) on the main `NavigationSplitView`.
 - [x] Update `DocumentTabBarView` to render the standard macOS dirty dot inside the tab close-button slot (transitioning to `×` on hover) while keeping the conflict warning badge.
 - [x] Track `lastSyncedText` (CoW-shared when clean) in `DocumentBuffer` so undoing back to the saved state clears unsaved indicators immediately and cancels pending auto-save; flush all dirty tabs on resign, window close, and terminate.
+
+### Feature F: Persisted Explorer Directory Expansion
+- [x] Extend `WorkspaceSnapshot` in `RTFDCore` with backward-compatible, uncluttered `expandedFolders` serialization (deduplicated, sorted, omitting empty entries, removed projects, and omitting the key entirely when empty).
+- [x] Add `ExplorerNode.prunedExpandedPaths(_:in:)` in `RTFDCore` to preserve Finder-style nested expanded descendants of collapsed parents while pruning deleted or newly filtered-out directories.
+- [x] Persist expand/collapse transitions, exclude ephemeral `sessionPinnedEmptyFolders` from disk, clear state on project removal, and prune stale entries after each tree scan in `ProjectExplorerController` / `WorkspaceStore`.
 
 ---
 

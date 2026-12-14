@@ -31,7 +31,7 @@
 ### Left Pane — Project Explorer
 - Displays user-added project root folders **sorted alphabetically**, separated by clear visual dividers between projects.
 - **Single Active Project Accordion**: Only the currently active project is expanded ("open") with its subfolders and documents visible; all other projects are displayed collapsed ("closed"). Selecting a closed project expands it, collapses the previous project, and switches the right pane to that project's tab workspace.
-- The list of added projects is **persisted across app launches**.
+- The list of added projects and each project's **expanded directory state** are **persisted across app launches** (following standard macOS Finder outline behavior—collapsing a parent preserves its expanded descendants for when you reopen it). Stale/deleted/empty directories are automatically pruned from saved state after tree scans, and removing a project clears its saved directory state so `workspace.json` stays uncluttered.
 - For the active project, displays a **live-updating, filtered folder tree** (arbitrarily deep) showing only subfolders that contain supported documentation file types (with manual refresh available via **`View > Refresh Explorer` (`⌘R`)**).
 - **Directory Pruning**: Automatically skips hidden folders (e.g., `.git`) and `.gitignore`d / common build and dependency folders (e.g., `node_modules`, `build`, `.build`, `DerivedData`, `venv`) by default so only the project's own documentation is shown.
 - **Project Management**:
@@ -103,10 +103,14 @@ Because `rtfd` is designed to work alongside agentic coding tools modifying file
 ## Milestones & Future Formats
 
 - **v1.0 (Completed)**: Single-window multi-project Explorer (alphabetical accordion, `.gitignore`/hidden pruning, create/rename/trash), persisted per-project tab workspaces, full Markdown viewing/editing (GFM, Mermaid, YAML frontmatter, LaTeX math, local + remote images, relative + external links, conflict-safe auto-save, live reload, active-document search), custom macOS HIG app icon, and App Sandbox Release archive.
-- **v1.1 (Completed)**: **"Edit Here"** right-click preview-to-source jump, optional **Core `vi` keybindings** (Settings `⌘,`, raw editor modal editing + formatted preview navigation), Explorer **New File…** with dynamic filetype picker on roots/folders/files, **`File > Save` (`⌘S`)** (conflict-prompting) + **`File > Save As…` (`⇧⌘S`)**, and **native macOS unsaved-state indicators** (`NSWindow.isDocumentEdited` close-button dot, titlebar proxy icon & `"Edited"` subtitle, close-slot tab dirty dot).
+- **v1.1 (Completed)**: **"Edit Here"** right-click preview-to-source jump, optional **Core `vi` keybindings** (Settings `⌘,`, raw editor modal editing + formatted preview navigation), Explorer **New File…** with dynamic filetype picker on roots/folders/files, **`File > Save` (`⌘S`)** (conflict-prompting) + **`File > Save As…` (`⇧⌘S`)**, **native macOS unsaved-state indicators** (`NSWindow.isDocumentEdited` close-button dot, titlebar proxy icon & `"Edited"` subtitle, close-slot tab dirty dot), and **persisted Explorer directory expansion** (Finder-style outline restoration with automatic stale-path pruning).
 - **v2 (Planned)**: PDF viewing (zooming, selection, search) and annotations (highlights, notes, bookmarks saved directly to the PDF file).
 - **Future**: Multi-window support and additional document formats (`.txt`, `.docx`).
 
 ## Implementation Reference
 
 Detailed phase checklists, the post-v1 code review refactoring log, and v1.1 deliverables are maintained in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+
+# Feature Wishlist
+1. New Task windows are opened up in the center of the screen. This is easy to lose on a sufficiently large screen; this window should be opened up closer to the location of the main window.
+

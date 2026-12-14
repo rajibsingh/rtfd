@@ -8,17 +8,76 @@ public struct WorkspaceSnapshot: Codable, Hashable, Sendable {
     public var projects: [ProjectRecord]
     public var activeProjectID: UUID?
     public var sessions: [UUID: TabSession]
+    /// Per-project expanded Explorer directory relative paths (sorted, deduplicated, omitted when empty).
+    public var expandedFolders: [UUID: [String]]
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case projects
+        case activeProjectID
+        case sessions
+        case expandedFolders
+    }
 
     public init(
         version: Int = WorkspaceSnapshot.currentVersion,
         projects: [ProjectRecord] = [],
         activeProjectID: UUID? = nil,
-        sessions: [UUID: TabSession] = [:]
+        sessions: [UUID: TabSession] = [:],
+        expandedFolders: [UUID: [String]] = [:]
     ) {
         self.version = version
         self.projects = projects
         self.activeProjectID = activeProjectID
         self.sessions = sessions
+        self.expandedFolders = Self.sanitizedExpandedFolders(
+            expandedFolders,
+            validProjectIDs: Set(projects.map(\.id))
+        )
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try container.decode(Int.self, forKey: .version)
+        self.projects = try container.decode([ProjectRecord].self, forKey: .projects)
+        self.activeProjectID = try container.decodeIfPresent(UUID.self, forKey: .activeProjectID)
+        self.sessions = try container.decode([UUID: TabSession].self, forKey: .sessions)
+        let rawExpanded = try container.decodeIfPresent([UUID: [String]].self, forKey: .expandedFolders) ?? [:]
+        self.expandedFolders = Self.sanitizedExpandedFolders(
+            rawExpanded,
+            validProjectIDs: Set(self.projects.map(\.id))
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(projects, forKey: .projects)
+        try container.encodeIfPresent(activeProjectID, forKey: .activeProjectID)
+        try container.encode(sessions, forKey: .sessions)
+
+        let cleanExpanded = Self.sanitizedExpandedFolders(
+            expandedFolders,
+            validProjectIDs: Set(projects.map(\.id))
+        )
+        if !cleanExpanded.isEmpty {
+            try container.encode(cleanExpanded, forKey: .expandedFolders)
+        }
+    }
+
+    /// Removes orphaned project entries, empty paths, duplicates, and empty lists so `workspace.json` stays uncluttered.
+    public static func sanitizedExpandedFolders(
+        _ raw: [UUID: [String]],
+        validProjectIDs: Set<UUID>
+    ) -> [UUID: [String]] {
+        var result: [UUID: [String]] = [:]
+        for (projectID, paths) in raw where validProjectIDs.contains(projectID) {
+            let uniqueSorted = Set(paths.filter { !$0.isEmpty }).sorted()
+            if !uniqueSorted.isEmpty {
+                result[projectID] = uniqueSorted
+            }
+        }
+        return result
     }
 }
 

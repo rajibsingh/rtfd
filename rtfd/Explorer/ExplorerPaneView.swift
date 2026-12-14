@@ -263,7 +263,7 @@ private struct ExplorerNodeRow: View {
         VStack(alignment: .leading, spacing: 1) {
             Button {
                 if node.isDirectory {
-                    explorer.toggleFolderExpanded(node.relativePath, in: projectID)
+                    store.toggleFolderExpanded(node.relativePath, in: projectID)
                 } else {
                     store.openFile(relativePath: node.relativePath)
                 }

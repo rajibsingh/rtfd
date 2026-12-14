@@ -19,6 +19,29 @@ public struct ExplorerNode: Identifiable, Hashable, Sendable {
         self.isDirectory = isDirectory
         self.children = children
     }
+
+    /// Collects all directory relative paths present anywhere in `nodes` (regardless of UI collapse state).
+    public static func directoryPaths(in nodes: [ExplorerNode]) -> Set<String> {
+        var result: Set<String> = []
+        func collect(_ list: [ExplorerNode]) {
+            for node in list where node.isDirectory {
+                result.insert(node.relativePath)
+                if !node.children.isEmpty {
+                    collect(node.children)
+                }
+            }
+        }
+        collect(nodes)
+        return result
+    }
+
+    /// Prunes saved expanded folder paths against the current filtered tree, keeping any valid directory
+    /// (including nested directories whose parent is currently collapsed) and dropping removed or filtered-out folders.
+    public static func prunedExpandedPaths(_ expanded: Set<String>, in nodes: [ExplorerNode]) -> Set<String> {
+        guard !expanded.isEmpty else { return [] }
+        let liveDirectories = directoryPaths(in: nodes)
+        return expanded.intersection(liveDirectories)
+    }
 }
 
 /// Builds a filtered folder tree for a project root containing only supported document files
