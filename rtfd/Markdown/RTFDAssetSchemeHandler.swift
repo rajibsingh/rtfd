@@ -7,6 +7,9 @@ import WebKit
 /// - `rtfd-asset://bundle/<path>` → app-bundled assets in `Renderer.bundle`
 /// - `rtfd-asset://project/?ref=<rawRelativeRef>` → local project images resolved via `MarkdownPathResolver`
 /// - `rtfd-asset://project/<relativePath>` → direct project-relative asset paths
+///
+/// File reads execute off `@MainActor` with per-task cancellation tracking so multi-MB images
+/// or lazy-loaded `mermaid.min.js` never hitch UI animations.
 @MainActor
 final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "rtfd-asset"
@@ -15,6 +18,7 @@ final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     var activeDocumentRelativePath: String = ""
 
     private let rendererBundleURL: URL?
+    private var activeLoads: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     override init() {
         self.rendererBundleURL = Bundle.main.url(forResource: "Renderer", withExtension: "bundle")
@@ -43,9 +47,7 @@ final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             resolvedFileURL = nil
         }
 
-        guard let fileURL = resolvedFileURL,
-              let data = try? Data(contentsOf: fileURL)
-        else {
+        guard let fileURL = resolvedFileURL else {
             respond(
                 to: urlSchemeTask,
                 url: requestURL,
@@ -57,18 +59,44 @@ final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
 
-        respond(
-            to: urlSchemeTask,
-            url: requestURL,
-            statusCode: 200,
-            mimeType: Self.mimeType(for: fileURL),
-            data: data,
-            cacheControl: host == "bundle" ? "max-age=3600" : "no-cache"
-        )
+        let taskID = ObjectIdentifier(urlSchemeTask)
+        let mimeType = Self.mimeType(for: fileURL)
+        let cacheControl = host == "bundle" ? "max-age=3600" : "no-cache"
+
+        activeLoads[taskID] = Task { [weak self] in
+            let data = await Task.detached(priority: .userInitiated) {
+                try? Data(contentsOf: fileURL)
+            }.value
+
+            guard let self, self.activeLoads.removeValue(forKey: taskID) != nil, !Task.isCancelled else {
+                return
+            }
+
+            if let data {
+                self.respond(
+                    to: urlSchemeTask,
+                    url: requestURL,
+                    statusCode: 200,
+                    mimeType: mimeType,
+                    data: data,
+                    cacheControl: cacheControl
+                )
+            } else {
+                self.respond(
+                    to: urlSchemeTask,
+                    url: requestURL,
+                    statusCode: 404,
+                    mimeType: "text/plain; charset=utf-8",
+                    data: Data(),
+                    cacheControl: "no-cache"
+                )
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
-        // Local disk reads complete synchronously; nothing in-flight to cancel.
+        let taskID = ObjectIdentifier(urlSchemeTask)
+        activeLoads.removeValue(forKey: taskID)?.cancel()
     }
 
     private func respond(
@@ -111,7 +139,6 @@ final class RTFDAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     private func resolveProjectFile(for requestURL: URL) -> URL? {
         guard let projectRoot = activeProjectRootURL?.standardizedFileURL else { return nil }
 
-        // Preferred path: `?ref=<rawRelativeRef>` resolved via Swift's single-source-of-truth MarkdownPathResolver
         if let components = URLComponents(url: requestURL, resolvingAgainstBaseURL: false),
            let rawRef = components.queryItems?.first(where: { $0.name == "ref" })?.value
         {

@@ -7,20 +7,31 @@ import RTFDCore
 @MainActor
 @Observable
 final class DocumentSyncController {
+    /// Observable per-tab buffer metadata (`isLoaded`, `isDirty`, `externalRevision`, `conflict`).
+    /// Mutated only on state transitions — not on every keystroke — to avoid whole-window SwiftUI redraws.
     var buffers: [UUID: DocumentBuffer] = [:]
+
+    /// Non-observed live text and last-synced text storage (CoW-shared when clean).
+    @ObservationIgnored private var liveTexts: [UUID: String] = [:]
+    @ObservationIgnored private var lastSyncedTexts: [UUID: String] = [:]
+
+    @ObservationIgnored private var bufferLoadTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var autoSaveTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var externalCheckTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var recentSelfWrites: [String: Date] = [:]
+
+    private static let autoSaveDebounceNanoseconds: UInt64 = 1_500_000_000
+    private static let selfWriteGuardInterval: TimeInterval = 1.5
 
     /// True when any loaded document buffer has unsaved edits or an unresolved external conflict.
     var hasAnyUnsavedBuffer: Bool {
         buffers.values.contains { $0.hasUnsavedChanges }
     }
 
-    private var bufferLoadTasks: [UUID: Task<Void, Never>] = [:]
-    private var autoSaveTasks: [UUID: Task<Void, Never>] = [:]
-    private var externalCheckTasks: [UUID: Task<Void, Never>] = [:]
-    private var recentSelfWrites: [String: Date] = [:]
-
-    private static let autoSaveDebounceNanoseconds: UInt64 = 1_500_000_000
-    private static let selfWriteGuardInterval: TimeInterval = 1.5
+    /// Returns the latest in-memory text for `tabID` without registering an unnecessary observation dependency.
+    func text(for tabID: UUID) -> String {
+        liveTexts[tabID] ?? ""
+    }
 
     // MARK: - Loading
 
@@ -53,19 +64,20 @@ final class DocumentSyncController {
             switch result {
             case .success(let loaded):
                 let nextRev = (self.buffers[tabID]?.externalRevision ?? 0) + 1
+                self.liveTexts[tabID] = loaded.text
+                self.lastSyncedTexts[tabID] = loaded.text
                 self.buffers[tabID] = DocumentBuffer(
-                    text: loaded.text,
                     isDirty: false,
                     isLoaded: true,
                     loadError: nil,
                     externalRevision: nextRev,
                     lastSyncedSnapshot: loaded.snapshot,
-                    lastSyncedText: loaded.text,
                     conflict: nil
                 )
             case .failure(let error):
+                self.liveTexts.removeValue(forKey: tabID)
+                self.lastSyncedTexts.removeValue(forKey: tabID)
                 self.buffers[tabID] = DocumentBuffer(
-                    text: "",
                     isDirty: false,
                     isLoaded: true,
                     loadError: "Could not read \"\(title)\": \(error.localizedDescription)",
@@ -86,18 +98,23 @@ final class DocumentSyncController {
         onError: @escaping @MainActor (String) -> Void
     ) {
         guard var buffer = buffers[tabID], buffer.isLoaded else { return }
-        guard buffer.text != newText else { return }
-        buffer.text = newText
+        guard liveTexts[tabID] != newText else { return }
+        liveTexts[tabID] = newText
 
-        if !buffer.hasConflict, let syncedText = buffer.lastSyncedText, newText == syncedText {
-            buffer.isDirty = false
-            buffers[tabID] = buffer
+        if !buffer.hasConflict, let syncedText = lastSyncedTexts[tabID], newText == syncedText {
+            if buffer.isDirty {
+                buffer.isDirty = false
+                buffers[tabID] = buffer
+            }
             cancelAutoSave(for: tabID)
             return
         }
 
-        buffer.isDirty = true
-        buffers[tabID] = buffer
+        // Only write back to observed `buffers` on the clean -> dirty state transition
+        if !buffer.isDirty {
+            buffer.isDirty = true
+            buffers[tabID] = buffer
+        }
 
         if !buffer.hasConflict {
             scheduleDebouncedAutoSave(for: tabID, resolveTarget: resolveTarget, onError: onError)
@@ -131,32 +148,20 @@ final class DocumentSyncController {
         title: String,
         onError: @escaping @MainActor (String) -> Void
     ) async {
-        cancelAutoSave(for: tabID)
+        guard let job = prepareSaveJob(tabID: tabID, fileURL: fileURL) else { return }
 
-        guard let buffer = buffers[tabID],
-              buffer.isLoaded,
-              buffer.isDirty,
-              !buffer.hasConflict
-        else { return }
-
-        let textToSave = buffer.text
-        let lastSynced = buffer.lastSyncedSnapshot
-        let standardizedURL = fileURL.standardizedFileURL
-
-        let result: Result<SafeSaveOutcome, Error> = await Task.detached(priority: .utility) {
-            do {
-                if let lastSynced {
-                    return .success(try DocumentSyncEngine.saveIfUnchanged(text: textToSave, to: standardizedURL, lastSynced: lastSynced))
-                } else {
-                    let snapshot = try DocumentSyncEngine.forceSave(text: textToSave, to: standardizedURL)
-                    return .success(.saved(snapshot))
-                }
-            } catch {
-                return .failure(error)
-            }
+        let result = await Task.detached(priority: .utility) {
+            Self.performSave(text: job.text, url: job.standardizedURL, lastSynced: job.lastSynced)
         }.value
 
-        applySaveResult(result, tabID: tabID, savedText: textToSave, standardizedPath: standardizedURL.path, title: title, onError: onError)
+        applySaveResult(
+            result,
+            tabID: tabID,
+            savedText: job.text,
+            standardizedPath: job.standardizedURL.path,
+            title: title,
+            onError: onError
+        )
     }
 
     /// Synchronous conflict-checked flush used on tab/project switches, close, and app resign/terminate.
@@ -166,29 +171,47 @@ final class DocumentSyncController {
         title: String,
         onError: (String) -> Void
     ) {
-        cancelAutoSave(for: tabID)
+        guard let job = prepareSaveJob(tabID: tabID, fileURL: fileURL) else { return }
 
+        let result = Self.performSave(text: job.text, url: job.standardizedURL, lastSynced: job.lastSynced)
+        applySaveResult(
+            result,
+            tabID: tabID,
+            savedText: job.text,
+            standardizedPath: job.standardizedURL.path,
+            title: title,
+            onError: onError
+        )
+    }
+
+    private func prepareSaveJob(
+        tabID: UUID,
+        fileURL: URL
+    ) -> (text: String, standardizedURL: URL, lastSynced: FileSnapshot?)? {
+        cancelAutoSave(for: tabID)
         guard let buffer = buffers[tabID],
               buffer.isLoaded,
               buffer.isDirty,
               !buffer.hasConflict
-        else { return }
+        else { return nil }
+        return (liveTexts[tabID] ?? "", fileURL.standardizedFileURL, buffer.lastSyncedSnapshot)
+    }
 
-        let textToSave = buffer.text
-        let standardizedURL = fileURL.standardizedFileURL
-
-        let result: Result<SafeSaveOutcome, Error>
+    private nonisolated static func performSave(
+        text: String,
+        url: URL,
+        lastSynced: FileSnapshot?
+    ) -> Result<SafeSaveOutcome, Error> {
         do {
-            if let lastSynced = buffer.lastSyncedSnapshot {
-                result = .success(try DocumentSyncEngine.saveIfUnchanged(text: textToSave, to: standardizedURL, lastSynced: lastSynced))
+            if let lastSynced {
+                return .success(try DocumentSyncEngine.saveIfUnchanged(text: text, to: url, lastSynced: lastSynced))
             } else {
-                result = .success(.saved(try DocumentSyncEngine.forceSave(text: textToSave, to: standardizedURL)))
+                let snapshot = try DocumentSyncEngine.forceSave(text: text, to: url)
+                return .success(.saved(snapshot))
             }
         } catch {
-            result = .failure(error)
+            return .failure(error)
         }
-
-        applySaveResult(result, tabID: tabID, savedText: textToSave, standardizedPath: standardizedURL.path, title: title, onError: onError)
     }
 
     private func applySaveResult(
@@ -205,10 +228,10 @@ final class DocumentSyncController {
         case .success(.saved(let newSnapshot)):
             recordSelfWrite(path: standardizedPath)
             buffer.lastSyncedSnapshot = newSnapshot
-            buffer.lastSyncedText = savedText
+            lastSyncedTexts[tabID] = savedText
             buffer.conflict = nil
             // Keep dirty true only if the user typed additional edits while the async save was in flight
-            if buffer.text == savedText {
+            if liveTexts[tabID] == savedText {
                 buffer.isDirty = false
             }
             buffers[tabID] = buffer
@@ -275,8 +298,6 @@ final class DocumentSyncController {
         externalCheckTasks[tabID]?.cancel()
         externalCheckTasks[tabID] = Task { [weak self] in
             let outcome: ExternalChangeOutcome? = await Task.detached(priority: .utility) {
-                // Fast-path stat check when triggered only by a broader structural repo event:
-                // skip full file read & SHA-256 if file still exists with identical size & mtime.
                 if !explicitlyMentioned,
                    FileManager.default.fileExists(atPath: fileURL.path),
                    let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
@@ -303,15 +324,14 @@ final class DocumentSyncController {
                 break
 
             case .autoReload(let text, let snapshot):
-                // Re-check dirty state in case user started typing while check was in flight
                 if buffer.isDirty {
                     self.cancelAutoSave(for: tabID)
                     buffer.conflict = .modifiedOnDisk(diskText: text, diskSnapshot: snapshot)
                 } else {
-                    buffer.text = text
+                    self.liveTexts[tabID] = text
+                    self.lastSyncedTexts[tabID] = text
                     buffer.isDirty = false
                     buffer.lastSyncedSnapshot = snapshot
-                    buffer.lastSyncedText = text
                     buffer.conflict = nil
                     buffer.externalRevision += 1
                 }
@@ -352,13 +372,13 @@ final class DocumentSyncController {
         switch conflict {
         case .modifiedOnDisk(let cachedDiskText, let cachedSnapshot):
             if let fresh = try? DocumentSyncEngine.load(at: fileURL) {
-                buffer.text = fresh.text
+                liveTexts[tabID] = fresh.text
+                lastSyncedTexts[tabID] = fresh.text
                 buffer.lastSyncedSnapshot = fresh.snapshot
-                buffer.lastSyncedText = fresh.text
             } else {
-                buffer.text = cachedDiskText
+                liveTexts[tabID] = cachedDiskText
+                lastSyncedTexts[tabID] = cachedDiskText
                 buffer.lastSyncedSnapshot = cachedSnapshot
-                buffer.lastSyncedText = cachedDiskText
             }
             buffer.isDirty = false
             buffer.conflict = nil
@@ -382,13 +402,14 @@ final class DocumentSyncController {
         cancelAutoSave(for: tabID)
         let wasDeleted = (buffer.conflict == .deletedOnDisk)
         let standardizedURL = fileURL.standardizedFileURL
+        let localText = liveTexts[tabID] ?? ""
 
         do {
-            let newSnapshot = try DocumentSyncEngine.forceSave(text: buffer.text, to: standardizedURL)
+            let newSnapshot = try DocumentSyncEngine.forceSave(text: localText, to: standardizedURL)
             recordSelfWrite(path: standardizedURL.path)
             buffer.isDirty = false
             buffer.lastSyncedSnapshot = newSnapshot
-            buffer.lastSyncedText = buffer.text
+            lastSyncedTexts[tabID] = localText
             buffer.conflict = nil
             buffers[tabID] = buffer
 
@@ -409,6 +430,8 @@ final class DocumentSyncController {
         externalCheckTasks[tabID]?.cancel()
         externalCheckTasks.removeValue(forKey: tabID)
         buffers.removeValue(forKey: tabID)
+        liveTexts.removeValue(forKey: tabID)
+        lastSyncedTexts.removeValue(forKey: tabID)
     }
 
     /// Evicts clean buffers not belonging to `keepTabIDs` (e.g., when switching projects)

@@ -304,46 +304,32 @@ private struct ExplorerNodeRow: View {
             .accessibilityLabel(node.isDirectory ? "\(node.name) folder" : node.name)
             .accessibilityValue(node.isDirectory ? (isExpanded ? "Expanded" : "Collapsed") : (isSelectedFile ? "Open" : ""))
             .contextMenu {
-                if node.isDirectory {
-                    Button("New File…") {
-                        onRequestNewFile(node.relativePath)
-                    }
-                    Button("New Folder…") {
-                        onRequestNewFolder(node.relativePath)
-                    }
-                    Divider()
-                    Button("Reveal in Finder") {
-                        store.revealInFinder(projectID: projectID, relativePath: node.relativePath)
-                    }
-                    Button("Rename…") {
-                        onRequestRename(node)
-                    }
-                    Button("Move to Trash…", role: .destructive) {
-                        onRequestTrash(node)
-                    }
-                } else {
+                let targetParentDir = node.isDirectory
+                    ? node.relativePath
+                    : RelativePathUtilities.parentDirectory(of: node.relativePath)
+
+                if !node.isDirectory {
                     Button("Open") {
                         store.openFile(relativePath: node.relativePath)
                     }
                     Divider()
-                    Button("New File…") {
-                        let parentDir = (node.relativePath as NSString).deletingLastPathComponent
-                        onRequestNewFile(parentDir)
-                    }
-                    Button("New Folder…") {
-                        let parentDir = (node.relativePath as NSString).deletingLastPathComponent
-                        onRequestNewFolder(parentDir)
-                    }
-                    Divider()
-                    Button("Reveal in Finder") {
-                        store.revealInFinder(projectID: projectID, relativePath: node.relativePath)
-                    }
-                    Button("Rename…") {
-                        onRequestRename(node)
-                    }
-                    Button("Move to Trash…", role: .destructive) {
-                        onRequestTrash(node)
-                    }
+                }
+
+                Button("New File…") {
+                    onRequestNewFile(targetParentDir)
+                }
+                Button("New Folder…") {
+                    onRequestNewFolder(targetParentDir)
+                }
+                Divider()
+                Button("Reveal in Finder") {
+                    store.revealInFinder(projectID: projectID, relativePath: node.relativePath)
+                }
+                Button("Rename…") {
+                    onRequestRename(node)
+                }
+                Button("Move to Trash…", role: .destructive) {
+                    onRequestTrash(node)
                 }
             }
 

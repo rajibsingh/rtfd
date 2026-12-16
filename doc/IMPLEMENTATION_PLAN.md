@@ -10,20 +10,22 @@ This plan translates [PROJECT_VISION.md](PROJECT_VISION.md) and [ARCHITECTURE.md
 rtfd/
 ├── rtfd.xcodeproj                     # macOS SwiftUI app target (App Sandbox enabled, v1.1.0)
 ├── Packages/
-│   └── RTFDCore/                      # Pure Swift 6 package (37 unit tests across 13 suites)
+│   └── RTFDCore/                      # Pure Swift 6 package (38 unit tests across 13 suites)
 │       ├── Package.swift
 │       ├── Sources/RTFDCore/          # DocumentFormat, WorkspaceModels/Persistence, GitIgnoreMatcher,
 │       │                              # FilteredTreeBuilder, RelativePathUtilities, DocumentSyncEngine,
 │       │                              # MarkdownFrontmatterParser, MarkdownPathResolver,
-│       │                              # MarkdownSourceMapper, ViKeyEngine
+│       │                              # MarkdownSourceMapper, Vi/ (ViTypes, ViBufferScanner, ViKeyEngine)
 │       └── Tests/RTFDCoreTests/
 ├── rtfd/                              # macOS App target
 │   ├── App/                           # RTFDApp, ContentView, WindowDocumentStateBridge,
 │   │                                  # AppPreferences, SettingsView, AcknowledgementsView
-│   ├── Workspace/                     # WorkspaceStore, BookmarkManager, DocumentBuffer, DocumentSyncController
+│   ├── Workspace/                     # WorkspaceStore (+Projects/+Tabs/+Documents/+Explorer),
+│   │                                  # WorkspacePanelPresenter, BookmarkManager, DocumentBuffer,
+│   │                                  # DocumentSyncController
 │   ├── Explorer/                      # ExplorerPaneView, ProjectExplorerController, ProjectFileWatcher, NameEntrySheet
-│   ├── Markdown/                      # MarkdownTextEditorView (RTFDTextView), MarkdownFormattedView,
-│   │                                  # ReusableMarkdownWebViewController (RTFDWebView), RTFDAssetSchemeHandler,
+│   ├── Markdown/                      # MarkdownTextEditorView, RTFDTextView, MarkdownFormattedView,
+│   │                                  # ReusableMarkdownWebViewController, RTFDWebView, RTFDAssetSchemeHandler,
 │   │                                  # DocumentTabBarView, DocumentConflictBannerView
 │   ├── Resources/
 │   │   ├── Assets.xcassets/           # Stacked-books macOS HIG AppIcon (16x16..1024x1024) & AccentColor
@@ -248,6 +250,40 @@ Following the v1 release and code review pass, all four developer-ergonomics fea
 ### Feature G: Formatted Markdown Code-Block Copy Button
 - [x] Wrap rendered code panels (excluding Mermaid diagrams) in `.rtfd-code-block` with a hover- and focus-revealed top-right SVG copy button pinned across horizontal scroll (`renderer.js` / `renderer.css`), showing a brief green checkmark confirmation on click.
 - [x] Route clicks through a single delegated listener and `WKScriptMessageHandler` (`rtfdCopyCode` → `NSPasteboard.general`) in `ReusableMarkdownWebViewController`, preserving **Edit Here** source-offset mapping.
+
+---
+
+## Post-v1.1 Code Review & Refactoring Pass *(Completed)*
+
+A second full-codebase review pass evaluated all 34 source files (~7,719 LOC) for **god objects**, **dead code**, **duplicated code**, **CPU/memory efficiency**, and **modular design**. All findings below were implemented and verified:
+
+### Findings & Actions
+
+#### 1. God Objects & Modular Design
+- [x] **Split `ViKeyEngine.swift` (1,053 lines)** into `Packages/RTFDCore/Sources/RTFDCore/Vi/`: `ViTypes.swift` (value types), `ViBufferScanner.swift` (stateless UTF-16 geometry/motion/text-object/search scanner), and a focused `ViKeyEngine.swift` state machine with a zero-copy `NSString` overload.
+- [x] **Split `WorkspaceStore.swift` (793 lines)** into `WorkspacePanelPresenter.swift` (AppKit `NSOpenPanel`/`NSSavePanel` UI) and domain extensions (`WorkspaceStore+Projects.swift`, `WorkspaceStore+Tabs.swift`, `WorkspaceStore+Documents.swift`, `WorkspaceStore+Explorer.swift`), reducing core `WorkspaceStore.swift` to ~180 lines.
+- [x] **Separated AppKit subclasses from SwiftUI/controller wrappers**: Extracted `RTFDTextView.swift` from `MarkdownTextEditorView.swift` and `RTFDWebView.swift` from `ReusableMarkdownWebViewController.swift`.
+
+#### 2. Dead Code & Subtle Hygiene Fixes
+- [x] **Wired `BookmarkManager.stopAll()`** into `WorkspaceStore.prepareForTermination()` on `NSApplication.willTerminateNotification` so security-scoped resources release cleanly on exit.
+- [x] **Removed unused `?` backward search scaffolding**: Simplified `ViMode.search(forward: Bool)` → `ViMode.search` and cleaned up `ViStatusBarView`.
+- [x] **Removed dead helpers**: Deleted unused `GitIgnoreMatcher.globMatch(pattern:text:)`, `globMatchBytes(pattern:text: String.UTF8View)`, and `DocumentFormatRegistry.supportedExtensions`.
+- [x] **Fixed subtle `presentSaveAsPanel` bug**: Guarded `activeProjectID` instead of falling back to `UUID()`, preventing orphaned entries in `expandedFolders`.
+
+#### 3. Eliminating Code Duplication
+- [x] **Deduplicated sync & async save paths** in `DocumentSyncController` via shared `prepareSaveJob` and nonisolated `performSave`.
+- [x] **Consolidated `ExplorerPaneView` context menus** across directories and files into one menu targeting `targetParentDir`.
+- [x] **Centralized `DocumentConflict` UI copy** (headlines, details, action labels, destructive role) on `DocumentConflict`, removing duplication between `ContentView` and `DocumentConflictBannerView`.
+- [x] **Centralized pure-Swift path helpers**: Added `RelativePathUtilities.parentDirectory(of:)` and `basename(of: Substring)`, replacing repeated `(path as NSString).deletingLastPathComponent` bridging across `WorkspaceModels`, `MarkdownPathResolver`, `ProjectExplorerController`, `ExplorerPaneView`, and `GitIgnoreMatcher`.
+- [x] **Consolidated `RTFDTextView` range clamping & selection scrolling** into `clampedRange` / `selectAndScroll`, and shared a single `editorFont` instance.
+
+#### 4. CPU & Memory Efficiency
+- [x] **Eliminated per-keystroke whole-window SwiftUI invalidations**: Moved live raw document text and last-synced text into `@ObservationIgnored` storage in `DocumentSyncController` (`liveTexts` / `lastSyncedTexts`), mutating observed `DocumentBuffer` metadata only on actual state transitions (`isDirty`, `isLoaded`, `externalRevision`, `conflict`).
+- [x] **O(1) fast path in `MarkdownFrontmatterParser`**: Checks the first line for `---` before touching the document, and scans only frontmatter lines without normalizing or splitting the Markdown body (with UTF-8 byte `13` CRLF detection).
+- [x] **Skipped unnecessary UTF-8 decoding & 32× `String(format:)` in `DocumentSyncEngine`**: Hashes raw `Data` first in `saveIfUnchanged` / `evaluateExternalChange` (decoding UTF-8 only on conflict or reload) and encodes SHA-256 hex via a single-pass static ASCII lookup table.
+- [x] **Eliminated quadratic `O(blocks × mathTokens)` scanning in `renderer.js`**: Guarded `restoreMathExpressions` and `restoreRawTokenText` with `includes("RTFDMATHTOKEN")` and reused a single scratch `<div>` in `buildAnnotatedDocumentFragment`.
+- [x] **Moved `RTFDAssetSchemeHandler` disk reads off `@MainActor`**: Loads bundled assets (including 2.57 MB `mermaid.min.js`) and local project images on detached tasks with cancellation tracking in `webView(_:stop:)`.
+- [x] **Reduced O(T²) tab subtitles & FSEvent allocations**: Precomputed `TabSession.disambiguatingSubtitlesByTabID()` in O(T), hoisted `rootPrefix` and standardized paths once per FSEvent in `ProjectFileWatcher`, and used `NSTextStorage.length` directly in `RTFDTextView`.
 
 ---
 

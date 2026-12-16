@@ -13,9 +13,17 @@ public struct FileSnapshot: Equatable, Hashable, Sendable {
         self.sha256Hex = sha256Hex
     }
 
+    private static let hexASCII: [UInt8] = Array("0123456789abcdef".utf8)
+
     public static func capture(from data: Data, modificationDate: Date?) -> FileSnapshot {
         let digest = SHA256.hash(data: data)
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(64)
+        for byte in digest {
+            bytes.append(hexASCII[Int(byte >> 4)])
+            bytes.append(hexASCII[Int(byte & 0x0F)])
+        }
+        let hex = String(decoding: bytes, as: UTF8.self)
         return FileSnapshot(
             modificationDate: modificationDate,
             fileSize: UInt64(data.count),
@@ -52,13 +60,8 @@ public enum ExternalChangeOutcome: Equatable, Sendable {
 public enum DocumentSyncEngine {
     /// Loads a UTF-8 Markdown document and captures its initial `FileSnapshot`.
     public static func load(at url: URL) throws -> (text: String, snapshot: FileSnapshot) {
-        let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding)
-        }
-        let mtime = modificationDate(at: url)
-        let snapshot = FileSnapshot.capture(from: data, modificationDate: mtime)
-        return (text, snapshot)
+        let (data, snapshot) = try readRawSnapshot(at: url)
+        return (try decodeUTF8(data), snapshot)
     }
 
     /// Saves `text` atomically only if the file on disk still matches `lastSynced`.
@@ -73,11 +76,12 @@ public enum DocumentSyncEngine {
             return .conflictDeletedOnDisk
         }
 
-        let currentDisk = try load(at: url)
-        if currentDisk.snapshot.sha256Hex != lastSynced.sha256Hex {
+        let (diskData, diskSnapshot) = try readRawSnapshot(at: url)
+        if diskSnapshot.sha256Hex != lastSynced.sha256Hex {
+            let diskText = try decodeUTF8(diskData)
             return .conflictModifiedOnDisk(
-                diskText: currentDisk.text,
-                diskSnapshot: currentDisk.snapshot
+                diskText: diskText,
+                diskSnapshot: diskSnapshot
             )
         }
 
@@ -108,16 +112,30 @@ public enum DocumentSyncEngine {
             return isDirty ? .conflictDeletedOnDisk : .deletedClean
         }
 
-        let disk = try load(at: url)
-        if disk.snapshot.sha256Hex == lastSynced.sha256Hex {
+        let (diskData, diskSnapshot) = try readRawSnapshot(at: url)
+        if diskSnapshot.sha256Hex == lastSynced.sha256Hex {
             return .noContentChange
         }
 
+        let diskText = try decodeUTF8(diskData)
         if isDirty {
-            return .conflictModifiedOnDisk(diskText: disk.text, diskSnapshot: disk.snapshot)
+            return .conflictModifiedOnDisk(diskText: diskText, diskSnapshot: diskSnapshot)
         } else {
-            return .autoReload(text: disk.text, snapshot: disk.snapshot)
+            return .autoReload(text: diskText, snapshot: diskSnapshot)
         }
+    }
+
+    private static func readRawSnapshot(at url: URL) throws -> (data: Data, snapshot: FileSnapshot) {
+        let data = try Data(contentsOf: url)
+        let mtime = modificationDate(at: url)
+        return (data, FileSnapshot.capture(from: data, modificationDate: mtime))
+    }
+
+    private static func decodeUTF8(_ data: Data) throws -> String {
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        return text
     }
 
     private static func modificationDate(at url: URL) -> Date? {

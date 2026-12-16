@@ -22,7 +22,7 @@ struct NamePromptState: Identifiable {
 
     var placeholder: String {
         switch mode {
-        case .newFile: "e.g. ARCHITECTURE.md"
+        case .newFile: "e.g. notes.md"
         case .newFolder: "e.g. guides"
         case .rename: "New name"
         }

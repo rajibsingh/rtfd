@@ -28,49 +28,66 @@ public struct ParsedMarkdownDocument: Equatable, Hashable, Sendable {
 /// Extracts leading YAML frontmatter delimited by `---` lines from a Markdown document.
 public enum MarkdownFrontmatterParser {
     public static func parse(_ markdown: String) -> ParsedMarkdownDocument {
-        let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
-
-        guard let firstLine = lines.first,
-              firstLine.trimmingCharacters(in: .whitespaces) == "---"
+        // O(1) fast path: skip full-document scanning/allocations whenever the first line isn't `---`
+        guard let firstLineSlice = nextLine(in: markdown, from: markdown.startIndex),
+              isDelimiter(firstLineSlice.content, allowingEllipsis: false)
         else {
             return ParsedMarkdownDocument(frontmatter: [], body: markdown, bodyUTF16Offset: 0)
         }
 
-        var closingIndex: Int?
-        for idx in 1..<lines.count {
-            let trimmed = lines[idx].trimmingCharacters(in: .whitespaces)
-            if trimmed == "---" || trimmed == "..." {
-                closingIndex = idx
+        // Scan only the frontmatter header lines without splitting or copying the document body
+        var yamlLines: [String] = []
+        var cursor = firstLineSlice.nextStart
+        var bodyStartIndex: String.Index?
+
+        while cursor < markdown.endIndex {
+            guard let line = nextLine(in: markdown, from: cursor) else { break }
+            if isDelimiter(line.content, allowingEllipsis: true) {
+                bodyStartIndex = line.nextStart
                 break
             }
+            yamlLines.append(String(line.content))
+            cursor = line.nextStart
         }
 
-        guard let endIdx = closingIndex, endIdx > 1 else {
+        guard let bodyStart = bodyStartIndex, !yamlLines.isEmpty else {
             return ParsedMarkdownDocument(frontmatter: [], body: markdown, bodyUTF16Offset: 0)
         }
 
-        let yamlLines = lines[1..<endIdx].map(String.init)
         let entries = parseSimpleYAML(yamlLines)
         guard !entries.isEmpty else {
             return ParsedMarkdownDocument(frontmatter: [], body: markdown, bodyUTF16Offset: 0)
         }
 
-        let remainingLines = lines[(endIdx + 1)...]
-        let body = remainingLines.joined(separator: "\n")
-
-        // Compute exact UTF-16 offset of body inside original `markdown` (handling both LF and CRLF)
-        let lineCountToSkip = endIdx + 1
-        var cursor = markdown.startIndex
-        var linesSkipped = 0
-        while linesSkipped < lineCountToSkip && cursor < markdown.endIndex {
-            if markdown[cursor] == "\n" {
-                linesSkipped += 1
-            }
-            cursor = markdown.index(after: cursor)
-        }
-        let utf16Offset = markdown.utf16.distance(from: markdown.startIndex, to: cursor)
+        let utf16Offset = markdown.utf16.distance(from: markdown.startIndex, to: bodyStart)
+        let bodySlice = markdown[bodyStart...]
+        let body = bodySlice.utf8.contains(13)
+            ? bodySlice.replacingOccurrences(of: "\r\n", with: "\n")
+            : String(bodySlice)
         return ParsedMarkdownDocument(frontmatter: entries, body: body, bodyUTF16Offset: utf16Offset)
+    }
+
+    private static func nextLine(
+        in text: String,
+        from start: String.Index
+    ) -> (content: Substring, nextStart: String.Index)? {
+        guard start < text.endIndex else { return nil }
+        var end = start
+        while end < text.endIndex && text[end] != "\n" && text[end] != "\r" && text[end] != "\r\n" {
+            end = text.index(after: end)
+        }
+        let content = text[start..<end]
+        var nextStart = end
+        if nextStart < text.endIndex {
+            // Note: in Swift, "\r\n" is a single extended grapheme cluster Character
+            nextStart = text.index(after: nextStart)
+        }
+        return (content, nextStart)
+    }
+
+    private static func isDelimiter(_ line: Substring, allowingEllipsis: Bool) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed == "---" || (allowingEllipsis && trimmed == "...")
     }
 
     private static func parseSimpleYAML(_ lines: [String]) -> [FrontmatterEntry] {

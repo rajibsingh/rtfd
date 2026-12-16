@@ -15,9 +15,9 @@ struct DocumentConflictBannerView: View {
                 .font(.title3)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(headline)
+                Text(conflict.bannerHeadline(for: fileName))
                     .font(.callout.weight(.semibold))
-                Text(detail)
+                Text(conflict.bannerDetail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -25,21 +25,16 @@ struct DocumentConflictBannerView: View {
             Spacer()
 
             HStack(spacing: 8) {
-                switch conflict {
-                case .modifiedOnDisk:
-                    Button("Reload from Disk", action: onReloadFromDisk)
-                        .controlSize(.small)
-                    Button("Keep Local Changes", action: onKeepLocalChanges)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                Button(
+                    conflict.reloadActionTitle,
+                    role: conflict.isDestructiveReload ? .destructive : nil,
+                    action: onReloadFromDisk
+                )
+                .controlSize(.small)
 
-                case .deletedOnDisk:
-                    Button("Discard & Close", role: .destructive, action: onReloadFromDisk)
-                        .controlSize(.small)
-                    Button("Save Local Copy", action: onKeepLocalChanges)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                }
+                Button(conflict.keepLocalActionTitle, action: onKeepLocalChanges)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
             }
         }
         .padding(.horizontal, 14)
@@ -47,24 +42,6 @@ struct DocumentConflictBannerView: View {
         .background(Color.orange.opacity(0.12))
         .overlay(alignment: .bottom) {
             Divider()
-        }
-    }
-
-    private var headline: String {
-        switch conflict {
-        case .modifiedOnDisk:
-            "\"\(fileName)\" changed on disk"
-        case .deletedOnDisk:
-            "\"\(fileName)\" was deleted on disk"
-        }
-    }
-
-    private var detail: String {
-        switch conflict {
-        case .modifiedOnDisk:
-            "Auto-save is paused so your edits and the external changes aren't silently lost."
-        case .deletedOnDisk:
-            "Auto-save is paused. Save your local copy to recreate the file, or discard your changes."
         }
     }
 }

@@ -11,7 +11,7 @@ struct ProjectFileEventBatch: Sendable {
 /// Top-level nonisolated callback state for `FSEventStream` (kept outside `@MainActor`
 /// so Swift 6 never synthesizes a main-queue assertion on the background FSEvents queue).
 private final class FSEventCallbackBox: @unchecked Sendable {
-    let rootPath: String
+    let rootPrefix: String
     let excludedDirs: Set<String>
     let onEvents: @MainActor @Sendable (ProjectFileEventBatch) -> Void
 
@@ -20,19 +20,16 @@ private final class FSEventCallbackBox: @unchecked Sendable {
         excludedDirs: Set<String>,
         onEvents: @escaping @MainActor @Sendable (ProjectFileEventBatch) -> Void
     ) {
-        self.rootPath = rootPath
+        self.rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         self.excludedDirs = excludedDirs
         self.onEvents = onEvents
     }
 
-    func shouldIgnorePath(_ rawPath: String) -> Bool {
-        let standardized = (rawPath as NSString).standardizingPath
-        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        guard standardized.hasPrefix(prefix) else { return false }
-        let relative = String(standardized.dropFirst(prefix.count))
+    func shouldIgnoreStandardizedPath(_ standardized: String) -> Bool {
+        guard standardized.hasPrefix(rootPrefix) else { return false }
+        let relative = standardized.dropFirst(rootPrefix.count)
         for component in relative.split(separator: "/") {
-            let name = String(component)
-            if name.hasPrefix(".") || excludedDirs.contains(name) {
+            if component.first == "." || excludedDirs.contains(String(component)) {
                 return true
             }
         }
@@ -82,9 +79,9 @@ private func rtfdFSEventStreamCallback(
     )
 
     for i in 0..<min(numEvents, cfPaths.count) {
-        let path = cfPaths[i]
-        if box.shouldIgnorePath(path) { continue }
-        relevantPaths.insert((path as NSString).standardizingPath)
+        let standardized = (cfPaths[i] as NSString).standardizingPath
+        if box.shouldIgnoreStandardizedPath(standardized) { continue }
+        relevantPaths.insert(standardized)
         if (eventFlags[i] & structuralMask) != 0 {
             hasStructural = true
         }

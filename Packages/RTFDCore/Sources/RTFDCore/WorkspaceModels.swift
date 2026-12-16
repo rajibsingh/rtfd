@@ -37,7 +37,7 @@ public struct DocumentTab: Identifiable, Codable, Hashable, Sendable {
     }
 
     public var title: String {
-        (relativePath as NSString).lastPathComponent
+        String(RelativePathUtilities.basename(of: relativePath))
     }
 }
 
@@ -150,11 +150,24 @@ public struct TabSession: Codable, Hashable, Sendable {
         self.activeTabID = openTabs[nextIndex].id
     }
 
+    /// Precomputes disambiguating parent folder labels for all open tabs in O(n) time,
+    /// returning entries only for tabs whose filename appears more than once.
+    public func disambiguatingSubtitlesByTabID() -> [UUID: String] {
+        var titleCounts: [String: Int] = [:]
+        titleCounts.reserveCapacity(openTabs.count)
+        for tab in openTabs {
+            titleCounts[tab.title, default: 0] += 1
+        }
+        var result: [UUID: String] = [:]
+        for tab in openTabs where (titleCounts[tab.title] ?? 0) > 1 {
+            let parent = RelativePathUtilities.parentDirectory(of: tab.relativePath)
+            result[tab.id] = parent.isEmpty ? "/" : parent
+        }
+        return result
+    }
+
     /// Returns an optional disambiguating parent folder label for tabs that share the same filename.
     public func disambiguatingSubtitle(for tab: DocumentTab) -> String? {
-        let duplicates = openTabs.filter { $0.title == tab.title }
-        guard duplicates.count > 1 else { return nil }
-        let parent = (tab.relativePath as NSString).deletingLastPathComponent
-        return parent.isEmpty ? "/" : parent
+        disambiguatingSubtitlesByTabID()[tab.id]
     }
 }

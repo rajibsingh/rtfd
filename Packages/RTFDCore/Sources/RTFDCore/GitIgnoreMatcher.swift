@@ -132,12 +132,7 @@ public struct GitIgnoreMatcher: Sendable {
         if rule.isAnchored {
             return globMatchBytes(pattern: rule.patternBytes, text: pathWithinBase.utf8)
         } else {
-            let basename: Substring
-            if let lastSlash = pathWithinBase.lastIndex(of: "/") {
-                basename = pathWithinBase[pathWithinBase.index(after: lastSlash)...]
-            } else {
-                basename = pathWithinBase
-            }
+            let basename = RelativePathUtilities.basename(of: pathWithinBase)
             if globMatchBytes(pattern: rule.patternBytes, text: basename.utf8) {
                 return true
             }
@@ -145,16 +140,7 @@ public struct GitIgnoreMatcher: Sendable {
         }
     }
 
-    /// Zero-allocation UTF-8 glob matcher supporting `*`, `?`, and `**`.
-    static func globMatch(pattern: String, text: String) -> Bool {
-        globMatchBytes(pattern: Array(pattern.utf8), text: text.utf8)
-    }
-
     private static func globMatchBytes(pattern p: [UInt8], text: Substring.UTF8View) -> Bool {
-        matchSegments(p: p, pi: 0, t: text, ti: text.startIndex)
-    }
-
-    private static func globMatchBytes(pattern p: [UInt8], text: String.UTF8View) -> Bool {
         matchSegments(p: p, pi: 0, t: text, ti: text.startIndex)
     }
 

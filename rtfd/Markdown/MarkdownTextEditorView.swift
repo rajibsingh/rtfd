@@ -10,13 +10,6 @@ struct EditorNavigationRequest: Equatable {
     let enterViInsertMode: Bool
 }
 
-/// Live vi status bar snapshot published by `RTFDTextView`.
-struct ViStatusSnapshot: Equatable {
-    var mode: ViMode = .normal
-    var searchQuery: String = ""
-    var pendingCommand: String = ""
-}
-
 /// Raw Markdown source editor combining `RTFDTextView` (AppKit `NSTextView` with optional `ViKeyEngine`)
 /// and a subtle native bottom vi status bar when vi keybindings are enabled.
 struct MarkdownTextEditorView: View {
@@ -57,8 +50,8 @@ private struct ViStatusBarView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if case .search(let forward) = status.mode {
-                Text("\(forward ? "/" : "?")\(status.searchQuery)")
+            if status.mode == .search {
+                Text("/\(status.searchQuery)")
                     .font(.system(.caption, design: .monospaced).weight(.medium))
                     .foregroundStyle(.primary)
             } else {
@@ -89,131 +82,6 @@ private struct ViStatusBarView: View {
         case .insert: .accentColor
         case .visual, .visualLine: .orange
         case .search: .primary
-        }
-    }
-}
-
-/// AppKit `NSTextView` subclass integrating `ViKeyEngine` and block-cursor rendering in Normal/Visual modes.
-@MainActor
-final class RTFDTextView: NSTextView {
-    var viKeybindingsEnabled: Bool = false {
-        didSet {
-            if viKeybindingsEnabled != oldValue {
-                viEngine.reset(to: .normal)
-                publishViStatus()
-                needsDisplay = true
-            }
-        }
-    }
-
-    var viEngine = ViKeyEngine(initialMode: .normal)
-    var onViStatusChange: ((ViStatusSnapshot) -> Void)?
-
-    func resetViMode(_ mode: ViMode) {
-        viEngine.reset(to: mode)
-        publishViStatus()
-        needsDisplay = true
-    }
-
-    func publishViStatus() {
-        onViStatusChange?(
-            ViStatusSnapshot(
-                mode: viEngine.mode,
-                searchQuery: viEngine.searchQuery,
-                pendingCommand: viEngine.pendingCommandDisplay
-            )
-        )
-    }
-
-    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        if viKeybindingsEnabled && viEngine.mode != .insert {
-            var blockRect = rect
-            let charWidth = font?.maximumAdvancement.width ?? 8
-            blockRect.size.width = max(7, min(10, charWidth))
-            super.drawInsertionPoint(in: blockRect, color: color.withAlphaComponent(0.55), turnedOn: flag)
-        } else {
-            super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
-        }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        guard viKeybindingsEnabled else {
-            super.keyDown(with: event)
-            return
-        }
-
-        var modifiers: ViModifiers = []
-        if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
-        if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-        if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
-        if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
-
-        let chars: String
-        if modifiers.contains(.control) {
-            chars = event.charactersIgnoringModifiers ?? ""
-        } else {
-            chars = event.characters ?? ""
-        }
-
-        let input = ViKeyInput(characters: chars, keyCode: event.keyCode, modifiers: modifiers)
-        let currentSelection = selectedRange()
-        let action = viEngine.handleKey(
-            input,
-            text: string,
-            selectionLocation: currentSelection.location,
-            selectionLength: currentSelection.length
-        )
-
-        publishViStatus()
-
-        switch action {
-        case .handled:
-            needsDisplay = true
-
-        case .passthroughToEditor:
-            super.keyDown(with: event)
-
-        case .moveCursor(let offset):
-            let clamped = max(0, min(offset, (string as NSString).length))
-            let range = NSRange(location: clamped, length: 0)
-            setSelectedRange(range)
-            scrollRangeToVisible(range)
-            needsDisplay = true
-
-        case .selectRange(let location, let length):
-            let maxLen = (string as NSString).length
-            let clampedLoc = max(0, min(location, maxLen))
-            let clampedLen = max(0, min(length, maxLen - clampedLoc))
-            let range = NSRange(location: clampedLoc, length: clampedLen)
-            setSelectedRange(range)
-            scrollRangeToVisible(range)
-            needsDisplay = true
-
-        case .replaceRange(let location, let length, let replacement, let cursorAfter):
-            let maxLen = (string as NSString).length
-            let clampedLoc = max(0, min(location, maxLen))
-            let clampedLen = max(0, min(length, maxLen - clampedLoc))
-            let targetRange = NSRange(location: clampedLoc, length: clampedLen)
-            if shouldChangeText(in: targetRange, replacementString: replacement) {
-                replaceCharacters(in: targetRange, with: replacement)
-                didChangeText()
-                let finalCursor = max(0, min(cursorAfter, (string as NSString).length))
-                let caretRange = NSRange(location: finalCursor, length: 0)
-                setSelectedRange(caretRange)
-                scrollRangeToVisible(caretRange)
-            }
-            needsDisplay = true
-
-        case .undo:
-            undoManager?.undo()
-            needsDisplay = true
-
-        case .redo:
-            undoManager?.redo()
-            needsDisplay = true
-
-        case .beep:
-            NSSound.beep()
         }
     }
 }
@@ -269,15 +137,16 @@ private struct MarkdownTextEditorRepresentable: NSViewRepresentable {
         textView.usesFindBar = true
         textView.isIncrementalSearchingEnabled = true
 
+        let editorFont = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineHeightMultiple = 1.35
         textView.defaultParagraphStyle = paragraphStyle
-        textView.font = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+        textView.font = editorFont
         textView.textColor = .textColor
         textView.backgroundColor = .textBackgroundColor
         textView.insertionPointColor = .controlAccentColor
         textView.typingAttributes = [
-            .font: NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular),
+            .font: editorFont,
             .foregroundColor: NSColor.textColor,
             .paragraphStyle: paragraphStyle
         ]
@@ -308,10 +177,10 @@ private struct MarkdownTextEditorRepresentable: NSViewRepresentable {
         context.coordinator.onTextChange = onTextChange
         context.coordinator.onViStatusChange = onViStatusChange
 
-        if let textView = context.coordinator.textView {
-            if textView.viKeybindingsEnabled != viKeybindingsEnabled {
-                textView.viKeybindingsEnabled = viKeybindingsEnabled
-            }
+        if let textView = context.coordinator.textView,
+           textView.viKeybindingsEnabled != viKeybindingsEnabled
+        {
+            textView.viKeybindingsEnabled = viKeybindingsEnabled
         }
 
         let didSwitchTab = context.coordinator.currentTabID != tabID
@@ -376,7 +245,7 @@ private struct MarkdownTextEditorRepresentable: NSViewRepresentable {
                 textView.setSelectedRange(NSRange(location: 0, length: 0))
                 textView.scrollToBeginningOfDocument(nil)
             } else {
-                let maxLength = (newText as NSString).length
+                let maxLength = textView.textStorage?.length ?? 0
                 let clamped = savedRanges.compactMap { value -> NSValue? in
                     let range = value.rangeValue
                     let location = min(range.location, maxLength)
@@ -394,7 +263,7 @@ private struct MarkdownTextEditorRepresentable: NSViewRepresentable {
             lastHandledNavigationID = request.id
             guard let textView else { return }
 
-            let maxLen = (textView.string as NSString).length
+            let maxLen = textView.textStorage?.length ?? 0
             let clampedOffset = max(0, min(request.utf16Offset, maxLen))
             let targetRange = NSRange(location: clampedOffset, length: 0)
 

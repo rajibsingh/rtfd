@@ -69,5 +69,7 @@ struct Phase6PerformanceTests {
         )
         #expect(RelativePathUtilities.basename(of: "doc/guides/setup.md") == "setup.md")
         #expect(RelativePathUtilities.basename(of: "README.md") == "README.md")
+        #expect(RelativePathUtilities.parentDirectory(of: "doc/guides/setup.md") == "doc/guides")
+        #expect(RelativePathUtilities.parentDirectory(of: "README.md") == "")
     }
 }

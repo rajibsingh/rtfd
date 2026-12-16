@@ -66,10 +66,6 @@ public struct DocumentFormatRegistry: Sendable {
         self.formatsByExtension = lookup
     }
 
-    public var supportedExtensions: Set<String> {
-        Set(formatsByExtension.keys)
-    }
-
     /// Formats that can be created as new blank files from the Explorer context menu.
     public var creatableFormats: [any DocumentFormat] {
         formats.filter(\.canCreateNew)

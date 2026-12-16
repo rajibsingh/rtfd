@@ -195,7 +195,7 @@
   }
 
   function restoreRawTokenText(text, tokens) {
-    if (!tokens || tokens.length === 0) return text;
+    if (!tokens || tokens.length === 0 || !text.includes("RTFDMATHTOKEN")) return text;
     let out = text;
     for (const token of tokens) {
       if (out.includes(token.id)) {
@@ -206,9 +206,10 @@
   }
 
   function restoreMathExpressions(html, tokens) {
-    if (tokens.length === 0) return html;
+    if (tokens.length === 0 || !html.includes("RTFDMATHTOKEN")) return html;
     let result = html;
     for (const token of tokens) {
+      if (!result.includes(token.id)) continue;
       let rendered;
       try {
         if (typeof katex !== "undefined") {
@@ -315,6 +316,7 @@
 
     const lexerTokens = marked.lexer(safeMarkdown);
     const links = lexerTokens.links || {};
+    const scratchDiv = document.createElement("div");
     let bodyCursor = 0;
 
     for (let i = 0; i < lexerTokens.length; i++) {
@@ -344,12 +346,11 @@
       let blockHtml = marked.parser(singleList);
       blockHtml = restoreMathExpressions(blockHtml, mathTokens);
 
-      const temp = document.createElement("div");
-      temp.innerHTML = blockHtml;
+      scratchDiv.innerHTML = blockHtml;
       const blockLen = Math.max(1, trimmedProbe.length);
 
-      while (temp.firstChild) {
-        const child = temp.firstChild;
+      while (scratchDiv.firstChild) {
+        const child = scratchDiv.firstChild;
         if (child.nodeType === Node.ELEMENT_NODE) {
           child.setAttribute("data-rtfd-offset", String(blockOffset));
           child.setAttribute("data-rtfd-length", String(blockLen));

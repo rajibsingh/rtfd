@@ -6,12 +6,13 @@ struct DocumentTabBarView: View {
     let session: TabSession
 
     var body: some View {
+        let subtitles = session.disambiguatingSubtitlesByTabID()
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
                 ForEach(session.openTabs) { tab in
                     DocumentTabItemView(
                         tab: tab,
-                        subtitle: session.disambiguatingSubtitle(for: tab),
+                        subtitle: subtitles[tab.id],
                         isActive: session.activeTabID == tab.id,
                         buffer: store.syncController.buffers[tab.id],
                         onSelect: { store.selectTab(id: tab.id) },

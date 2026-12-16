@@ -13,7 +13,7 @@ struct RTFDApp: App {
                     store.saveAllDirtyTabs()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    store.saveAllDirtyTabs()
+                    store.prepareForTermination()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
                     store.saveAllDirtyTabs()

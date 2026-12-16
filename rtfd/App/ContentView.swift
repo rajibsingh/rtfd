@@ -51,12 +51,15 @@ struct ContentView: View {
             ),
             presenting: store.pendingConflictSaveAlertTabID
         ) { tabID in
-            let isDeleted = store.syncController.buffers[tabID]?.conflict == .deletedOnDisk
-            Button(isDeleted ? "Discard & Close" : "Reload from Disk", role: isDeleted ? .destructive : nil) {
+            let conflict = store.syncController.buffers[tabID]?.conflict
+            Button(
+                conflict?.reloadActionTitle ?? "Reload from Disk",
+                role: conflict?.isDestructiveReload == true ? .destructive : nil
+            ) {
                 store.pendingConflictSaveAlertTabID = nil
                 store.resolveConflictByReloading(tabID: tabID)
             }
-            Button(isDeleted ? "Save Local Copy" : "Keep Local Changes") {
+            Button(conflict?.keepLocalActionTitle ?? "Keep Local Changes") {
                 store.pendingConflictSaveAlertTabID = nil
                 store.resolveConflictByKeepingLocal(tabID: tabID)
             }
@@ -64,12 +67,10 @@ struct ContentView: View {
                 store.pendingConflictSaveAlertTabID = nil
             }
         } message: { tabID in
-            let isDeleted = store.syncController.buffers[tabID]?.conflict == .deletedOnDisk
-            if isDeleted {
-                Text("This file was deleted on disk while you had unsaved edits. Save your local copy to recreate it, or discard your changes.")
-            } else {
-                Text("This file was modified on disk by another tool while you had unsaved edits. Choose whether to reload the disk version or overwrite it with your local changes.")
-            }
+            Text(
+                store.syncController.buffers[tabID]?.conflict?.saveAlertMessage
+                    ?? "This file changed on disk while you had unsaved edits."
+            )
         }
     }
 }
@@ -146,7 +147,7 @@ private struct ActiveDocumentContentView: View {
                         case .rawText:
                             MarkdownTextEditorView(
                                 tabID: tab.id,
-                                text: buffer.text,
+                                text: store.syncController.text(for: tab.id),
                                 externalRevision: buffer.externalRevision,
                                 findTriggerNonce: store.findTriggerNonce,
                                 viKeybindingsEnabled: store.preferences.viKeybindingsEnabled,
@@ -160,7 +161,7 @@ private struct ActiveDocumentContentView: View {
                             MarkdownFormattedView(
                                 controller: store.formattedWebViewController,
                                 tabID: tab.id,
-                                markdown: buffer.text,
+                                markdown: store.syncController.text(for: tab.id),
                                 externalRevision: buffer.externalRevision,
                                 documentRelativePath: tab.relativePath,
                                 projectRootURL: store.activeProjectURL,

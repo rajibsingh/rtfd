@@ -242,7 +242,7 @@ final class ProjectExplorerController {
         }
 
         let finalName = node.isDirectory ? trimmed : ensureExtension(for: trimmed, preferredFormat: formatRegistry.format(for: URL(fileURLWithPath: node.name)))
-        let parentPath = (node.relativePath as NSString).deletingLastPathComponent
+        let parentPath = RelativePathUtilities.parentDirectory(of: node.relativePath)
         let newRelativePath = parentPath.isEmpty ? finalName : "\(parentPath)/\(finalName)"
         guard newRelativePath != node.relativePath else { return .success(nil) }
 

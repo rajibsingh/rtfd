@@ -93,6 +93,15 @@ struct MarkdownSourceMapperTests {
         )
         #expect((doc as NSString).substring(from: mermaidOffset).hasPrefix("```mermaid"))
     }
+
+    @Test("Handles CRLF frontmatter line endings with exact bodyUTF16Offset")
+    func crlfFrontmatterBodyOffset() {
+        let doc = "---\r\ntitle: CRLF\r\n---\r\nHello world\r\n"
+        let parsed = MarkdownFrontmatterParser.parse(doc)
+        #expect(parsed.frontmatter == [FrontmatterEntry(key: "title", value: "CRLF")])
+        #expect(parsed.body == "Hello world\n")
+        #expect((doc as NSString).substring(from: parsed.bodyUTF16Offset).hasPrefix("Hello world"))
+    }
 }
 
 @Suite("ViKeyEngine")
@@ -214,7 +223,7 @@ struct ViKeyEngineTests {
         var cursor = 0
 
         _ = engine.handleKey(ViKeyInput(characters: "/"), text: text, selectionLocation: cursor, selectionLength: 0)
-        #expect(engine.mode == .search(forward: true))
+        #expect(engine.mode == .search)
         for c in "foo" {
             _ = engine.handleKey(ViKeyInput(characters: String(c)), text: text, selectionLocation: cursor, selectionLength: 0)
         }

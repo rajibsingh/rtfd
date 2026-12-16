@@ -38,19 +38,19 @@ Because `rtfd` targets the **Mac App Store**:
 ## Modular Component Architecture
 
 ### 1. `RTFDCore` Swift Package (`Packages/RTFDCore`)
-Pure, platform-independent Swift 6 library with headless unit tests (37 tests across 13 suites):
+Pure, platform-independent Swift 6 library with headless unit tests (38 tests across 13 suites):
 - `DocumentFormat` & `DocumentFormatRegistry`: extensible format registry exposing `supportedExtensions`, `defaultExtension`, `canCreateNew`, and `creatableFormats`.
 - `WorkspaceModels` & `WorkspacePersistence`: `ProjectRecord`, `DocumentTab`, `TabSession` (open/refocus, close, rename/delete path sync, tab cycling, duplicate-filename disambiguation), and versioned JSON snapshot persistence.
-- `RelativePathUtilities`: shared pure-Swift path validation, ancestor generation, prefix rebasing, and basename slicing.
+- `RelativePathUtilities`: shared pure-Swift path validation, ancestor generation, prefix rebasing, parent-directory extraction, and basename slicing.
 - `GitIgnoreMatcher` & `FilteredTreeBuilder`: zero-allocation UTF-8 glob matching (pre-encoded pattern bytes on `Rule`, nested `.gitignore` scoping) and async directory traversal using `.skipsHiddenFiles` with graceful handling of unreadable subdirectories.
 - `MarkdownFrontmatterParser`, `MarkdownPathResolver`, & `MarkdownSourceMapper`: YAML frontmatter extraction with exact `bodyUTF16Offset`, traversal-safe relative path resolution, and preview-click-to-source UTF-16 cursor mapping.
 - `DocumentSyncEngine`: `FileSnapshot` (`mtime`, `fileSize`, `SHA-256`) and conflict-safe `load`, `saveIfUnchanged`, `forceSave`, and `evaluateExternalChange` primitives.
-- `ViKeyEngine`: pure-Swift Core `vi` state machine operating on UTF-16 offsets (Normal, Insert, Visual, Visual-Line, `/` search, counts, motions, operators, basic text objects).
+- `Vi/` (`ViTypes`, `ViBufferScanner`, `ViKeyEngine`): pure-Swift Core `vi` state machine operating on UTF-16 offsets (Normal, Insert, Visual, Visual-Line, `/` search, counts, motions, operators, basic text objects) with a zero-copy `NSString` overload.
 
 ### 2. Application Shell & Workspace Coordinators (`rtfd/App`, `rtfd/Workspace`)
 - **Scenes & Menus (`RTFDApp`)**: Single main `Window("rtfd")` (`NavigationSplitView`), native macOS `Settings` (`⌘,`), and `Window("Acknowledgements")` displaying bundled MIT/BSD notices. `WindowDocumentStateBridge` synchronizes `NSWindow.isDocumentEdited` (close-button dirty dot & Window-menu bullet) and `NSWindow.representedURL` (titlebar proxy icon & `⌘`-click path menu), paired with `.navigationTitle` / `.navigationSubtitle` (`"Edited"` / `"Edited — Conflict"`) and native close-slot tab dirty dots in `DocumentTabBarView`.
-- **`WorkspaceStore`**: Lean `@MainActor @Observable` coordinator owning project records (kept sorted in-place), security-scoped bookmarks, workspace persistence, `TabSession` mutations (`mutateActiveSession`), `NSOpenPanel`/`NSSavePanel` coordination, and `AppPreferences`.
-- **`DocumentSyncController`**: Dedicated `@MainActor @Observable` owner of in-memory `DocumentBuffer`s (tracking `lastSyncedText` via Swift copy-on-write so undo-to-clean clears unsaved state immediately), lazy off-main-actor loading, 1.5s debounced off-main-actor auto-save, `FSEvents` external-change verification, conflict resolution, and **clean-buffer eviction** for inactive projects on project switch.
+- **`WorkspaceStore` & `WorkspacePanelPresenter`**: Lean `@MainActor @Observable` coordinator split across focused domain extensions (`+Projects`, `+Tabs`, `+Documents`, `+Explorer`), managing project records (kept sorted in-place), security-scoped bookmarks (released cleanly via `stopAll()` on terminate), workspace persistence, `TabSession` mutations, and `AppPreferences`, with AppKit open/save panels isolated in `WorkspacePanelPresenter`.
+- **`DocumentSyncController`**: Dedicated `@MainActor @Observable` owner of per-tab `DocumentBuffer` metadata with `@ObservationIgnored` live/last-synced text tables (preventing per-keystroke SwiftUI view invalidations while retaining CoW undo-to-clean detection), lazy off-main-actor loading, 1.5s debounced off-main-actor auto-save, `FSEvents` external-change verification, conflict resolution, and **clean-buffer eviction** for inactive projects on project switch.
 - **`ProjectExplorerController`**: Dedicated `@MainActor @Observable` owner of the active project's filtered tree, folder expansion state, `sessionPinnedEmptyFolders`, `ProjectFileWatcher` lifecycle, debounced tree refreshes, and Explorer file/folder CRUD.
 
 ### 3. Project Explorer & Live Filesystem Watching (`rtfd/Explorer`)
@@ -70,7 +70,7 @@ Pure, platform-independent Swift 6 library with headless unit tests (37 tests ac
   - Stamps `data-rtfd-offset` / `data-rtfd-length` onto top-level blocks during render, wraps code blocks (excluding Mermaid diagrams) in `.rtfd-code-block` with a hover-revealed top-right copy button routed via `WKScriptMessageHandler` (`rtfdCopyCode` → `NSPasteboard.general`), and exposes `window.rtfdLocateClick(x, y)` (for **Edit Here**) and `window.rtfdViScroll(command)` (for formatted-view vi navigation).
 - **Strict CSP & Single-Source-of-Truth Asset Serving**:
   - CSP: `default-src 'none'; script-src rtfd-asset:; style-src rtfd-asset: 'unsafe-inline'; font-src rtfd-asset:; img-src rtfd-asset: https: data:;`
-  - `RTFDAssetSchemeHandler` serves `rtfd-asset://bundle/...` from `Renderer.bundle` and resolves `rtfd-asset://project/?ref=...` local images strictly inside the active security-scoped project root via `MarkdownPathResolver`.
+  - `RTFDAssetSchemeHandler` serves `rtfd-asset://bundle/...` from `Renderer.bundle` and resolves `rtfd-asset://project/?ref=...` local images strictly inside the active security-scoped project root via `MarkdownPathResolver`, executing file reads off `@MainActor` with per-task cancellation tracking.
 - **Context Menu, Link Routing & Search**:
   - `RTFDWebView.willOpenMenu(_:with:)` inserts **Edit Here** at the top of the native context menu while preserving useful standard items (*Copy*, *Look Up*, etc.) and stripping browser-only items (*Reload*).
   - Relative document links open/refocus tabs in `rtfd` (with `#fragment` scrolling); `http(s)://` / `mailto:` links open via `NSWorkspace.shared.open(_:)`.

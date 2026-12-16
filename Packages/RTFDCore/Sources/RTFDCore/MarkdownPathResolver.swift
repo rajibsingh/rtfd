@@ -62,7 +62,7 @@ public enum MarkdownPathResolver {
             // Treat leading `/` as project-root-relative
             baseComponents = []
         } else {
-            let docDir = (documentRelativePath as NSString).deletingLastPathComponent
+            let docDir = RelativePathUtilities.parentDirectory(of: documentRelativePath)
             baseComponents = docDir.isEmpty ? [] : docDir.split(separator: "/").map(String.init)
         }
 

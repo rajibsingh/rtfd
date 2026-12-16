@@ -60,9 +60,20 @@ public enum RelativePathUtilities {
 
     /// Pure-Swift basename extraction (avoids Obj-C `NSString` bridging overhead in tight loops).
     public static func basename(of path: String) -> Substring {
+        basename(of: path[...])
+    }
+
+    /// Pure-Swift basename extraction on an existing `Substring`.
+    public static func basename(of path: Substring) -> Substring {
         if let lastSlash = path.lastIndex(of: "/") {
             return path[path.index(after: lastSlash)...]
         }
-        return path[...]
+        return path
+    }
+
+    /// Pure-Swift parent directory extraction (`"doc/guides/setup.md"` → `"doc/guides"`, `"README.md"` → `""`).
+    public static func parentDirectory(of path: String) -> String {
+        guard let lastSlash = path.lastIndex(of: "/") else { return "" }
+        return String(path[..<lastSlash])
     }
 }
