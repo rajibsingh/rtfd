@@ -6,6 +6,17 @@
   let scrollTimer = null;
   let mermaidLoadPromise = null;
 
+  const COPY_ICON_SVG =
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.6"></rect>' +
+    '<path d="M3.25 10.75H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6.25a1.5 1.5 0 0 1 1.5 1.5v.25"></path>' +
+    "</svg>";
+
+  const CHECK_ICON_SVG =
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3.25 8.5 6.5 11.75 12.75 4.75"></path>' +
+    "</svg>";
+
   function escapeHtml(str) {
     return String(str)
       .replace(/&/g, "&amp;")
@@ -259,7 +270,12 @@
     }
 
     const langClass = language ? ` language-${escapeHtml(language)}` : "";
-    return `<pre><code class="hljs${langClass}">${highlighted}</code></pre>\n`;
+    return (
+      `<div class="rtfd-code-block">` +
+      `<pre><code class="hljs${langClass}">${highlighted}</code></pre>` +
+      `<button type="button" class="rtfd-copy-button" aria-label="Copy code" title="Copy code">${COPY_ICON_SVG}</button>` +
+      `</div>\n`
+    );
   };
 
   markedRenderer.image = function ({ href, title, text }) {
@@ -377,12 +393,12 @@
     const blockOffset = blockEl ? parseInt(blockEl.getAttribute("data-rtfd-offset") || "0", 10) : 0;
     const blockLength = blockEl ? parseInt(blockEl.getAttribute("data-rtfd-length") || "0", 10) : 0;
 
-    // Non-text elements (Mermaid, LaTeX math, SVG, images) land cleanly at block start
+    // Non-text elements (Mermaid, LaTeX math, SVG, images, copy button) land cleanly at block start
     const isNonText = Boolean(
       el && (
         el.tagName === "IMG" ||
         el.tagName === "SVG" ||
-        el.closest(".rtfd-mermaid-block, .rtfd-math-block, .katex, svg")
+        el.closest(".rtfd-mermaid-block, .rtfd-math-block, .katex, .rtfd-copy-button, svg")
       )
     );
     if (isNonText || !blockEl) {
@@ -442,8 +458,39 @@
     }
   };
 
-  // Intercept link clicks cleanly so relative links keep their original un-mutated href
+  // Intercept code copy buttons and link clicks via a single delegated handler
   document.addEventListener("click", function (event) {
+    const copyBtn = event.target.closest(".rtfd-copy-button");
+    if (copyBtn) {
+      event.preventDefault();
+      const wrapper = copyBtn.closest(".rtfd-code-block");
+      const codeEl = wrapper ? wrapper.querySelector("pre > code") : null;
+      const rawCode = codeEl ? (codeEl.textContent || "") : "";
+
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.rtfdCopyCode) {
+        window.webkit.messageHandlers.rtfdCopyCode.postMessage(rawCode);
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(rawCode).catch(function () {});
+      }
+
+      copyBtn.classList.add("copied");
+      copyBtn.innerHTML = CHECK_ICON_SVG;
+      copyBtn.setAttribute("aria-label", "Copied");
+      copyBtn.setAttribute("title", "Copied");
+
+      if (copyBtn._rtfdCopyTimer) {
+        clearTimeout(copyBtn._rtfdCopyTimer);
+      }
+      copyBtn._rtfdCopyTimer = setTimeout(function () {
+        copyBtn.classList.remove("copied");
+        copyBtn.innerHTML = COPY_ICON_SVG;
+        copyBtn.setAttribute("aria-label", "Copy code");
+        copyBtn.setAttribute("title", "Copy code");
+        copyBtn._rtfdCopyTimer = null;
+      }, 1500);
+      return;
+    }
+
     const anchor = event.target.closest("a[data-rtfd-href]");
     if (!anchor) return;
 

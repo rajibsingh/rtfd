@@ -24,10 +24,15 @@ Designed for a developer juggling multiple repositories and working alongside ag
   ```
 - **Build & Install Outside Xcode**:
   ```zsh
-  xcodebuild -project rtfd.xcodeproj -scheme rtfd -configuration Release -archivePath /tmp/rtfd.xcarchive archive
-  rm -rf /Applications/rtfd.app
-  cp -R /tmp/rtfd.xcarchive/Products/Applications/rtfd.app /Applications/
-  open /Applications/rtfd.app
+	cd /Users/rajibsingh/repos/rtfd
+	xcodebuild -project rtfd.xcodeproj -scheme rtfd -configuration Release -derivedDataPath /tmp/rtfd-xcode-build/dd -archivePath /tmp/rtfd-xcode-build/rtfd.xcarchive CODE_SIGN_IDENTITY=- archive \
+  && (osascript -e 'tell application id "com.rtfd.app" to quit' 2>/dev/null || true) \
+  && sleep 1 \
+  && (killall rtfd 2>/dev/null || true) \
+  && rm -rf /Applications/rtfd.app \
+  && ditto /tmp/rtfd-xcode-build/rtfd.xcarchive/Products/Applications/rtfd.app /Applications/rtfd.app \
+  && open -a /Applications/rtfd.app \
+  && rm -rf /tmp/rtfd-xcode-build
   ```
 
 ## Documentation

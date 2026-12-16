@@ -245,6 +245,10 @@ Following the v1 release and code review pass, all four developer-ergonomics fea
 - [x] Add `ExplorerNode.prunedExpandedPaths(_:in:)` in `RTFDCore` to preserve Finder-style nested expanded descendants of collapsed parents while pruning deleted or newly filtered-out directories.
 - [x] Persist expand/collapse transitions, exclude ephemeral `sessionPinnedEmptyFolders` from disk, clear state on project removal, and prune stale entries after each tree scan in `ProjectExplorerController` / `WorkspaceStore`.
 
+### Feature G: Formatted Markdown Code-Block Copy Button
+- [x] Wrap rendered code panels (excluding Mermaid diagrams) in `.rtfd-code-block` with a hover- and focus-revealed top-right SVG copy button pinned across horizontal scroll (`renderer.js` / `renderer.css`), showing a brief green checkmark confirmation on click.
+- [x] Route clicks through a single delegated listener and `WKScriptMessageHandler` (`rtfdCopyCode` → `NSPasteboard.general`) in `ReusableMarkdownWebViewController`, preserving **Edit Here** source-offset mapping.
+
 ---
 
 ## Post-v1 Roadmap (Reference)

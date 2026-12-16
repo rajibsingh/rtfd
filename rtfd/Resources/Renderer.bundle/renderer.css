@@ -8,6 +8,7 @@
   --surface-alt: #fafafa;
   --code-bg: #f5f5f7;
   --accent: #0066cc;
+  --success: #248a3d;
   --blockquote-border: #c7c7cc;
 
   /* Syntax highlighting (macOS Light) */
@@ -30,6 +31,7 @@
     --surface-alt: #252527;
     --code-bg: #262629;
     --accent: #409cff;
+    --success: #30d158;
     --blockquote-border: #555558;
 
     /* Syntax highlighting (macOS Dark) */
@@ -225,6 +227,11 @@ html, body {
   border-radius: 4px;
 }
 
+.markdown-body .rtfd-code-block {
+  position: relative;
+  margin: 0 0 1.1em 0;
+}
+
 .markdown-body pre {
   position: relative;
   margin: 0 0 1.1em 0;
@@ -234,6 +241,62 @@ html, body {
   border: 1px solid var(--border);
   border-radius: 8px;
   line-height: 1.5;
+}
+
+.markdown-body .rtfd-code-block pre {
+  margin: 0;
+}
+
+.markdown-body .rtfd-copy-button {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--bg) 88%, transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: var(--fg-muted);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.markdown-body .rtfd-code-block:hover .rtfd-copy-button,
+.markdown-body .rtfd-code-block:focus-within .rtfd-copy-button,
+.markdown-body .rtfd-copy-button.copied {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.markdown-body .rtfd-copy-button:hover {
+  color: var(--fg);
+  background-color: var(--surface);
+  border-color: var(--blockquote-border);
+}
+
+.markdown-body .rtfd-copy-button:active {
+  transform: scale(0.94);
+}
+
+.markdown-body .rtfd-copy-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.markdown-body .rtfd-copy-button.copied {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
 }
 
 .markdown-body pre code {

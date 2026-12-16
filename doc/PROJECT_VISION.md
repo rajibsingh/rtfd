@@ -65,7 +65,7 @@
 - **Editing**: Full editing in raw text view (formatted view is read-only).
   *(Note: WYSIWYG editing inside formatted view is intentionally out of scope to keep editing fast, predictable, and safe alongside agentic tools.)*
 - **Rendered Features** *(local bundled renderer in `WKWebView`)*:
-  - CommonMark + GitHub Flavored Markdown (headings, emphasis, strikethrough, lists, task lists, tables, blockquotes, links, syntax-highlighted code blocks).
+  - CommonMark + GitHub Flavored Markdown (headings, emphasis, strikethrough, lists, task lists, tables, blockquotes, links, syntax-highlighted code blocks with a hover-revealed top-right copy button).
   - **Images**: Local project images and remote `https://` images.
   - **Mermaid diagrams** *(lazy-loaded on demand only when a document contains Mermaid blocks)*.
   - **YAML frontmatter** *(collapsible metadata card)*.
@@ -103,7 +103,7 @@ Because `rtfd` is designed to work alongside agentic coding tools modifying file
 ## Milestones & Future Formats
 
 - **v1.0 (Completed)**: Single-window multi-project Explorer (alphabetical accordion, `.gitignore`/hidden pruning, create/rename/trash), persisted per-project tab workspaces, full Markdown viewing/editing (GFM, Mermaid, YAML frontmatter, LaTeX math, local + remote images, relative + external links, conflict-safe auto-save, live reload, active-document search), custom macOS HIG app icon, and App Sandbox Release archive.
-- **v1.1 (Completed)**: **"Edit Here"** right-click preview-to-source jump, optional **Core `vi` keybindings** (Settings `⌘,`, raw editor modal editing + formatted preview navigation), Explorer **New File…** with dynamic filetype picker on roots/folders/files, **`File > Save` (`⌘S`)** (conflict-prompting) + **`File > Save As…` (`⇧⌘S`)**, **native macOS unsaved-state indicators** (`NSWindow.isDocumentEdited` close-button dot, titlebar proxy icon & `"Edited"` subtitle, close-slot tab dirty dot), and **persisted Explorer directory expansion** (Finder-style outline restoration with automatic stale-path pruning).
+- **v1.1 (Completed)**: **"Edit Here"** right-click preview-to-source jump, optional **Core `vi` keybindings** (Settings `⌘,`, raw editor modal editing + formatted preview navigation), Explorer **New File…** with dynamic filetype picker on roots/folders/files, **`File > Save` (`⌘S`)** (conflict-prompting) + **`File > Save As…` (`⇧⌘S`)**, **native macOS unsaved-state indicators** (`NSWindow.isDocumentEdited` close-button dot, titlebar proxy icon & `"Edited"` subtitle, close-slot tab dirty dot), **persisted Explorer directory expansion** (Finder-style outline restoration with automatic stale-path pruning), and **hover-revealed code-block copy buttons** in formatted Markdown preview.
 - **v2 (Planned)**: PDF viewing (zooming, selection, search) and annotations (highlights, notes, bookmarks saved directly to the PDF file).
 - **Future**: Multi-window support and additional document formats (`.txt`, `.docx`).
 

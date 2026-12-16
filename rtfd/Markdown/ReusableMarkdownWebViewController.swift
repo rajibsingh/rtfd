@@ -186,6 +186,7 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         let proxy = WeakScriptMessageProxy(target: self)
         configuration.userContentController.add(proxy, name: "rtfdLink")
         configuration.userContentController.add(proxy, name: "rtfdScroll")
+        configuration.userContentController.add(proxy, name: "rtfdCopyCode")
         webView.navigationDelegate = self
 
         webView.onRequestEditHereAtPoint = { [weak self] point in
@@ -413,6 +414,12 @@ final class ReusableMarkdownWebViewController: NSObject, WKNavigationDelegate {
         case "rtfdLink":
             guard let rawHref = body as? String else { return }
             handleLinkClick(rawHref: rawHref)
+
+        case "rtfdCopyCode":
+            guard let code = body as? String else { return }
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(code, forType: .string)
 
         default:
             break
